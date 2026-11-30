@@ -124,6 +124,7 @@ in
     nodejs
     redis
     jq
+    yq-go
   ];
 
   env.REDIS_URL = "unix://${redisSocket}";
@@ -154,6 +155,75 @@ in
     };
 
   scripts = {
+    res-ci.exec = ''
+      set -uo pipefail
+      pattern="''${1:-*}"
+      logs="$DEVENV_STATE/res-ci/$(date +%Y%m%d-%H%M%S)"
+      mkdir -p "$logs"
+      passed=0
+      failed=()
+      skipped=()
+
+      for workflow in "$DEVENV_ROOT"/.github/workflows/*_test.yml; do
+        name=$(basename "$workflow" _test.yml)
+        [ "$name" = devenv_setup ] && continue
+        [[ "$name" == $pattern ]] || continue
+
+        dir=$(yq '.jobs.test.env.WORKING_DIRECTORY' "$workflow")
+        job_env=$(yq -o=json -I=0 '.jobs.test.env' "$workflow")
+        steps="make test"
+        if yq -e '.jobs.test.steps[] | select(.run == "make verify-assets")' "$workflow" >/dev/null 2>&1; then
+          steps="make test && make verify-assets"
+        fi
+        mapfile -t cells < <(yq -o=json -I=0 '.jobs.test.strategy.matrix.include[]' "$workflow")
+
+        for index in "''${!cells[@]}"; do
+          cell="''${cells[$index]}"
+          label="$name $(jq -r '[.ruby_version, .bundle_gemfile, .database_url, .data_type] | map(select(.)) | join(" ")' <<<"$cell")"
+          log="$logs/$name-$index.log"
+
+          case "$(jq -r '.ruby_version' <<<"$cell")" in
+            ruby-4.0) runner=() ;;
+            ruby-3.4) runner=(res-ruby-3.4) ;;
+            ruby-3.3) runner=(res-ruby-3.3) ;;
+            *) skipped+=("$label (no local ruby)"); echo "SKIP $label"; continue ;;
+          esac
+
+          database_url=$(jq -r '.database_url // ""' <<<"$cell")
+          if [[ "$database_url" =~ :([0-9]+)/ ]] && ! (echo >"/dev/tcp/127.0.0.1/''${BASH_REMATCH[1]}") 2>/dev/null; then
+            skipped+=("$label (database down)")
+            echo "SKIP $label"
+            continue
+          fi
+
+          mapfile -t vars < <(jq -r --argjson cell "$cell" '
+            to_entries[]
+            | .key + "=" + (
+                if (.value | tostring | test("matrix\\."))
+                then ((.value | capture("matrix\\.(?<k>[a-z_]+)").k) as $k | $cell[$k] // "")
+                else (.value | tostring)
+                end)' <<<"$job_env")
+
+          printf '%s ... ' "$label"
+          if "''${runner[@]}" env "''${vars[@]}" BUNDLE_FROZEN=true bash -c \
+              "cd '$DEVENV_ROOT/$dir' && test -e \"\$BUNDLE_GEMFILE.lock\" && bundle install --quiet && $steps" \
+              </dev/null >"$log" 2>&1; then
+            passed=$((passed + 1))
+            echo PASS
+          else
+            failed+=("$label  $log")
+            echo FAIL
+          fi
+        done
+      done
+
+      echo
+      echo "passed: $passed  failed: ''${#failed[@]}  skipped: ''${#skipped[@]}  logs: $logs"
+      for entry in "''${failed[@]}"; do echo "FAIL $entry"; done
+      for entry in "''${skipped[@]}"; do echo "SKIP $entry"; done
+      [ "''${#failed[@]}" -eq 0 ]
+    '';
+
     # Reproduce one CI matrix cell without pasting a DATABASE_URL: maps a short
     # database name to the same URL support/ci/generate uses, sets DATA_TYPE and
     # runs the command. Compose with res-ruby-<version> for the Ruby axis:
@@ -191,5 +261,6 @@ in
     echo "  redis        $REDIS_URL"
     echo "Reproduce a CI cell: res-cell pg14 jsonb make test-ruby_event_store-active_record"
     echo "Other Ruby versions: res-ruby-3.4 <command>"
+    echo "Whole CI test matrix: res-ci [workflow glob], e.g. res-ci '*outbox*'"
   '';
 }
