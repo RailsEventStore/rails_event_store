@@ -19,7 +19,6 @@ build/
 contributors.json
 config/master.key
 *.orig
-ruby_event_store-browser/tailwindcss
 ruby_event_store-browser/public/*
 !ruby_event_store-browser/public/ruby_event_store_browser.js
 !ruby_event_store-browser/public/stimulus-*.js
