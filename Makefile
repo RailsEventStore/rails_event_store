@@ -2,21 +2,13 @@ UPSTREAM_REV = `git rev-parse upstream/master`
 ORIGIN_REV   = `git rev-parse origin/master`
 CURRENT_REV  = `git rev-parse HEAD`
 RES_VERSION  ?= $(shell cat RES_VERSION)
-NIX_TYPE     =  $(shell uname -s)
+SED_OPTS     := $(shell sed --version >/dev/null 2>&1 && echo '-i' || echo '-i ""')
 GEMS         = aggregate_root \
                ruby_event_store \
                ruby_event_store-browser \
                ruby_event_store-rspec \
                rails_event_store \
                ruby_event_store-active_record
-
-ifeq ($(NIX_TYPE),Linux)
-  SED_OPTS = -i
-endif
-
-ifeq ($(NIX_TYPE),Darwin)
-  SED_OPTS = -i ""
-endif
 
 $(addprefix install-, $(GEMS)):
 	@make -C $(subst install-,,$@) install

@@ -1,12 +1,4 @@
-NIX_TYPE := $(shell uname -s)
-
-ifeq ($(NIX_TYPE),Linux)
-  SED_OPTS = -i
-endif
-
-ifeq ($(NIX_TYPE),Darwin)
-  SED_OPTS = -i ''
-endif
+SED_OPTS := $(shell sed --version >/dev/null 2>&1 && echo '-i' || echo '-i ""')
 
 install: ## Install dependencies
 	@npm install --no-fund --no-audit
