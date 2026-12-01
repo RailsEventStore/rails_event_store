@@ -35,7 +35,7 @@ end
 
 profile = Profile.new(options, ENV["LOCATION"])
 
-gem "rails_event_store", "~> 3.2.0"
+gem "rails_event_store", "~> 3.3.0"
 gem "aggregate_root"
 gem "arkency-command_bus"
 
