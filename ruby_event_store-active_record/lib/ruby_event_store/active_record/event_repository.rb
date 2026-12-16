@@ -356,7 +356,6 @@ module RubyEventStore
       end
 
       def stream_table = stream_klass.arel_table
-      def metadata_table = metadata_klass.arel_table
 
       def repo_reader
         @repo_reader ||= EventRepositoryReader.new(event_klass, stream_klass, @serializer)
