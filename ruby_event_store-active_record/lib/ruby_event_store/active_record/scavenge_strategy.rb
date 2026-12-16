@@ -134,14 +134,15 @@ module RubyEventStore
           .where(stream: stream.name)
           .where(stream_table[:truncated_at].lt(before))
           .where.not(event_id: stream_klass.where(stream: StreamMetadata.meta_stream(stream).name).select(:event_id))
-          .where.not(id: anchor_id(stream))
+          .where.not(id: anchor_ids(stream))
       end
 
-      # The entry that keeps the last stream version: the one with the highest position, the
-      # newest one when entries have no position.
-      def anchor_id(stream)
+      # The entries that are never swept: the one with the highest position, which keeps the
+      # last stream version, and the newest one. They are the same entry unless entries without
+      # a position were added after the last positioned one.
+      def anchor_ids(stream)
         entries = stream_klass.where(stream: stream.name)
-        entries.where.not(position: nil).order(position: :desc).pick(:id) || entries.maximum(:id)
+        [entries.where.not(position: nil).order(position: :desc).pick(:id), entries.maximum(:id)]
       end
 
       def event_klass

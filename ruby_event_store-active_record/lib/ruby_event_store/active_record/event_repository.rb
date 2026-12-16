@@ -108,17 +108,16 @@ module RubyEventStore
         repo_reader.truncation_supported? && metadata_klass.table_exists?
       end
 
+      # One query of two subqueries: the highest position, which MAX finds among the entries
+      # that have one on every database, and the tombstone, which holds also for a stream whose
+      # entries have no positions.
       def last_stream_version_and_tombstone(stream)
+        highest_position = stream_klass.where(stream: stream.name).select(stream_table[:position].maximum)
+        tombstoned_at = metadata_klass.where(stream: stream.name).select(:tombstoned_at)
         position, tombstoned_at =
-          stream_klass
-            .joins(
-              stream_table.join(metadata_table, Arel::Nodes::OuterJoin).on(
-                metadata_table[:stream].eq(stream_table[:stream]),
-              ).join_sources,
-            )
-            .where(stream: stream.name)
-            .order(stream_table[:position].desc)
-            .pick(stream_table[:position], metadata_table[:tombstoned_at])
+          stream_klass.connection.select_rows(
+            Arel::SelectManager.new.project(highest_position.arel, tombstoned_at.arel),
+          ).first
         [position, !tombstoned_at.nil?]
       end
 

@@ -232,14 +232,22 @@ module RubyEventStore
         expect(repository.tombstone_stream(stream, expected_version: ExpectedVersion.any)).to be(repository)
       end
 
-      specify "restore reports entries already removed" do
-        append(inner, stream, 4)
-        repository.tombstone_stream(stream, expected_version: ExpectedVersion.any)
+      specify "restore reports the entries the scavenger recorded as removed" do
+        append(inner, stream, 5)
         repository.soft_delete_stream(stream, expected_version: ExpectedVersion.any)
-        inner.instance_variable_get(:@streams).fetch("some").delete_at(1)
+        [2, 1].each do |removed|
+          inner.append_stream_metadata(
+            SRecord.new(
+              event_type: StreamMetadataEvents::StreamScavenged.name,
+              data: { "stream" => "some", "policy" => "links_only", "removed_links" => removed, "removed_events" => 0 },
+            ),
+            stream,
+            ExpectedVersion.any,
+          )
+        end
 
         expect(repository.restore_stream(stream, expected_version: ExpectedVersion.any)).to eq(
-          StreamMetadataAwareRepository::StreamRestore.new(restored: 3, missing: 1),
+          StreamMetadataAwareRepository::StreamRestore.new(restored: 5, missing: 3),
         )
       end
 
@@ -253,12 +261,12 @@ module RubyEventStore
         )
       end
 
-      specify "restore reports no removed count for a stream without positions" do
+      specify "restore reports nothing removed for a stream without positions" do
         append(inner, stream, 2, ExpectedVersion.any)
         repository.soft_delete_stream(stream, expected_version: ExpectedVersion.any)
 
         expect(repository.restore_stream(stream, expected_version: ExpectedVersion.any)).to eq(
-          StreamMetadataAwareRepository::StreamRestore.new(restored: 2, missing: nil),
+          StreamMetadataAwareRepository::StreamRestore.new(restored: 2, missing: 0),
         )
       end
 

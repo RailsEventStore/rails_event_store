@@ -119,9 +119,10 @@ Links from system streams (names starting with `$`, such as `$by_type_<type>`, o
 ## What it never removes
 
 - an entry before it was hidden for the whole grace period;
-- the position anchor: the entry with the highest position of a stream (the newest one when
-  entries have no position), so the last stream version, and with it the numbering of later
-  appends, survives a full sweep;
+- the position anchor: the entry with the highest position of a stream, so the last stream
+  version, and with it the numbering of later appends, survives a full sweep;
+- the newest entry of a stream (the same entry unless entries without a position came after
+  the last one with a position);
 - the sentinel of a tombstoned stream;
 - events: only their links to the stream (with the default `links_only` policy).
 

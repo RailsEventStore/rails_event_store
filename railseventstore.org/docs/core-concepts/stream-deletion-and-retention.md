@@ -53,7 +53,7 @@ Every method takes `expected_version:` (default `:any`), which refers to the ver
 - **`stream_metadata(stream)`** returns the current state as `RubyEventStore::StreamMetadata`. It has predicates `tombstoned?`, `soft_deleted?`, `deleted?` (either of the two) and `retention?`.
 - **`truncate_stream(stream, before:)`** hides entries at positions below `before`. The boundary never moves back. `before:` is an Integer position.
 - **`soft_delete_stream(stream)`** hides every entry the stream holds at that moment.
-- **`restore_stream(stream)`** shows hidden entries again, as long as the scavenger did not remove them yet. It returns a `StreamRestore` with `restored` (entries shown again) and `missing` (entries already removed by the scavenger).
+- **`restore_stream(stream)`** shows hidden entries again, as long as the scavenger did not remove them yet. It returns a `StreamRestore` with `restored` (entries shown again) and `missing` (entries already removed by the scavenger, the sum of `removed_links` of the `StreamScavenged` events of the stream, so it counts entries with and without positions).
 - **`tombstone_stream(stream)`** closes the stream for writes for good. Raises `StreamTombstoned` when the stream is already tombstoned.
 
 Marking entries as hidden happens in the calling process: the event recording the intent is written first, then entries are hidden oldest first in batches of `batch_size`, each in its own transaction, and the call returns after the last batch. Readers see a prefix of the stream shrinking, never a gap in the middle. A call that was interrupted leaves the intent recorded: repeat it, or let the scavenger finish it.
@@ -198,7 +198,7 @@ With the `links_only` policy only the links to the stream are removed. The event
 It never removes:
 
 - an entry hidden for less than the grace period,
-- the entry with the highest position of a stream (the newest one for entries without positions): the position anchor,
+- the entry with the highest position of a stream (the position anchor, which keeps the numbering) and the newest entry of a stream. They are the same entry unless entries appended or linked with `:any` came after the last one with a position,
 - the tombstone,
 - events (with `links_only`; see `purge` below).
 

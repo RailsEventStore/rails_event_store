@@ -210,12 +210,12 @@ module RubyEventStore
       end
     end
 
+    # Entries the scavenger removed, as recorded by StreamScavenged in the meta stream. Counted
+    # from the records, not from positions, so entries without a position count too.
     def missing_entries(stream)
-      last_position, tombstoned = repository.last_stream_version_and_tombstone(stream)
-      return if last_position.nil?
-      present = count_of(stream)
-      present += 1 if tombstoned
-      last_position.succ - present
+      records_of(StreamMetadata.meta_stream(stream))
+        .select { |record| record.event_type.eql?(StreamMetadataEvents::StreamScavenged.name) }
+        .sum { |record| record.data.fetch("removed_links") }
     end
 
     def ensure_expected_version(stream, expected_version)

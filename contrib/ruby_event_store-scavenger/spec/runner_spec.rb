@@ -564,6 +564,23 @@ module RubyEventStore
         end
       end
 
+      describe "a stream with entries with and without positions" do
+        specify "keeps the position anchor and the newest entry, and restore reports what was swept" do
+          positioned = publish("Order$1", 3)
+          unpositioned = Array.new(2) { RubyEventStore::Event.new }
+          client.publish(unpositioned, stream_name: "Order$1", expected_version: :any)
+          client.soft_delete_stream("Order$1")
+          sweep_day
+
+          expect(runner.call(dry_run: false).swept).to eq(3)
+
+          restore = client.restore_stream("Order$1")
+          expect(restore).to eq(StreamMetadataAwareRepository::StreamRestore.new(restored: 2, missing: 3))
+          expect(read("Order$1")).to eq([positioned.last, unpositioned.last.event_id])
+          expect { client.publish(RubyEventStore::Event.new, stream_name: "Order$1", expected_version: :auto) }.not_to raise_error
+        end
+      end
+
       describe "policy purge" do
         specify "a dry run reports the events a run would remove" do
           event_ids = publish("Order$1", 4)

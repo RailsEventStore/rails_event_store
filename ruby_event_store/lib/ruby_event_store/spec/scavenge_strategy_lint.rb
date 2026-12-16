@@ -26,8 +26,8 @@
 #       max_age                       - every visible entry linked to the stream before
 #                                       now - max_age (link time, not the event's timestamp)
 #     A tombstone hides nothing. to_mark counts visible entries up to the boundary; to_sweep
-#     counts hidden entries marked before sweep_before, leaving out the position anchor and
-#     the tombstone sentinel. With purge: true to_purge counts the events of those entries
+#     counts hidden entries marked before sweep_before, leaving out the position anchor, the
+#     newest entry and the tombstone sentinel. With purge: true to_purge counts the events of those entries
 #     that no other stream links to (0 otherwise); an event linked from several streams that
 #     are all due to be swept is counted for none of them, as only the last sweep removes it.
 #     With purge_system_stream_links: true links from system streams (names starting with "$",
@@ -41,8 +41,9 @@
 #   sweep(stream, batch_size, before:) => Integer
 #     Removes at most batch_size links of hidden entries marked before before, oldest first,
 #     in one transaction. Never removes a visible entry, the position anchor (the entry with
-#     the highest position, the newest entry when entries have no position) or the tombstone
-#     sentinel, so the last stream version and the tombstone survive a full sweep. Events stay
+#     the highest position), the newest entry (the same one unless entries without a position
+#     came after it) or the tombstone sentinel, so the last stream version and the tombstone
+#     survive a full sweep. Events stay
 #     in the global stream. Returns how many it removed; 0 when none is left.
 #
 #   purge(stream, batch_size, before:, purge_system_stream_links: false) => [Integer, Integer]
@@ -705,6 +706,20 @@ module RubyEventStore
         fresh = append(stream, 1)
 
         expect(repository.position_in_stream(fresh.first, stream)).to eq(3)
+      end
+
+      specify "keeps the position anchor and the newest entry of a stream with and without positions" do
+        event_ids = append(stream, 3)
+        event_ids += append(stream, 2, ExpectedVersion.any)
+        soft_delete(stream)
+        mark_truncated(stream)
+
+        expect(plan(stream, sweep_before: far_future).to_sweep).to eq(3)
+        expect(sweep(stream)).to eq(3)
+        expect(last_version_and_tombstone(stream)).to eq([2, false])
+
+        restore(stream)
+        expect(read_ids(stream)).to eq([event_ids[2], event_ids[4]])
       end
 
       specify "keeps the newest entry when entries have no position" do

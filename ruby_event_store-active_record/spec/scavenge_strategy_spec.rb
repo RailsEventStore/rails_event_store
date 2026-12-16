@@ -153,19 +153,6 @@ module RubyEventStore
         expect(truncated_at).to eq([nil] * 3)
       end
 
-      specify "keeps the entry with the highest position as the anchor when a newer one has none" do
-        event_ids = append(3)
-        append(1, ExpectedVersion.any)
-        write("StreamSoftDeleted")
-        repository.mark_truncated(stream, 10)
-
-        expect(strategy.sweep(stream, 10, before: far_future)).to eq(3)
-
-        write("StreamRestored")
-        repository.unmark_truncated(stream, 10)
-        expect(read).to eq(event_ids.last(1))
-      end
-
       specify "works on the tables of the model factory" do
         model_factory = WithAbstractBaseClass.new(CustomApplicationRecord)
         repository = EventRepository.new(serializer: serializer, model_factory: model_factory)

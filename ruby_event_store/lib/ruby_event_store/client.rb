@@ -193,7 +193,7 @@ module RubyEventStore
     # @param stream_name [String]
     # @param expected_version [:any, :auto, :none, Integer] of the stream itself
     # @return [StreamMetadataAwareRepository::StreamRestore] how many entries were shown again
-    #   and how many were already removed (nil when the stream has no positions)
+    #   and how many the scavenger already removed
     # @raise [StreamMetadataNotSupported, WrongExpectedEventVersion]
     def restore_stream(stream_name, expected_version: :any)
       metadata_repository.restore_stream(

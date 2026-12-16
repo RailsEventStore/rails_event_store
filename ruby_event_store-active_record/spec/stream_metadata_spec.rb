@@ -172,6 +172,20 @@ module RubyEventStore
           expect(repository.last_stream_version_and_tombstone(stream)).to eq([nil, false])
         end
 
+        specify "stream with entries without position after positioned ones" do
+          append(2)
+          append(2, stream, ExpectedVersion.any)
+
+          expect(repository.last_stream_version_and_tombstone(stream)).to eq([1, false])
+        end
+
+        specify "tombstoned stream with entries without position" do
+          append(2, stream, ExpectedVersion.any)
+          write_metadata(meta(:StreamTombstoned))
+
+          expect(repository.last_stream_version_and_tombstone(stream)).to eq([nil, true])
+        end
+
         specify "stream with metadata but no tombstone" do
           append(1)
           write_metadata(meta(:StreamMetadataChanged, max_count: 1, max_age: nil))
