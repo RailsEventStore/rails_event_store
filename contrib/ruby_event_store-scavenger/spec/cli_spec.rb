@@ -232,6 +232,7 @@ module RubyEventStore
                   --policy NAME                links_only (default) or purge, which also removes events
                   --i-understand-global-position-gaps
                                                Confirm policy purge: removed events leave gaps in global positions
+                  --keep-system-stream-links   With policy purge, keep events that only $ streams (such as $by_type_) still link to
                   --stream NAME                Only this stream; may be repeated
                   --serializer NAME            Serializer of the event store: yaml (default), json
               -h, --help                       Show this help
@@ -317,6 +318,25 @@ module RubyEventStore
         )
       end
 
+      specify "passes --keep-system-stream-links to the runner" do
+        runner =
+          instance_double(
+            Runner,
+            call: Report.new(policy: Policy.purge, dry_run: true, outcome: :finished, streams: []),
+          )
+        allow(Runner).to receive(:active_record).and_return(runner)
+
+        cli.run(%w[--policy purge --i-understand-global-position-gaps --keep-system-stream-links])
+
+        expect(Runner).to have_received(:active_record).with(
+          serializer: Serializers::YAML,
+          allow_in_process: true,
+          policy: "purge",
+          confirm: :i_understand_global_position_gaps,
+          purge_system_stream_links: false,
+        )
+      end
+
       specify "unknown policy" do
         expect(cli.run(%w[--policy delete])).to eq(1)
         expect(err.string).to eq("Unknown scavenger policy: \"delete\"\n")
@@ -388,6 +408,7 @@ module RubyEventStore
           "EXECUTE" => "1",
           "FORCE" => "true",
           "I_UNDERSTAND_GLOBAL_POSITION_GAPS" => "1",
+          "KEEP_SYSTEM_STREAM_LINKS" => "1",
           "GRACE_PERIOD" => "60",
           "BATCH_SIZE" => "10",
           "MAX_DURATION" => "30",
@@ -402,6 +423,7 @@ module RubyEventStore
             --execute
             --force
             --i-understand-global-position-gaps
+            --keep-system-stream-links
             --grace-period
             60
             --batch-size

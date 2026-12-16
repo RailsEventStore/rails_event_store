@@ -21,10 +21,12 @@ module RubyEventStore
         "EXECUTE" => "--execute",
         "FORCE" => "--force",
         "I_UNDERSTAND_GLOBAL_POSITION_GAPS" => "--i-understand-global-position-gaps",
+        "KEEP_SYSTEM_STREAM_LINKS" => "--keep-system-stream-links",
       }.freeze
       COMMANDS = { [] => :scavenge, %w[run] => :scavenge, %w[status] => :status }.freeze
 
       # Command line of the rake task: EXECUTE=1, FORCE=1, I_UNDERSTAND_GLOBAL_POSITION_GAPS=1,
+      # KEEP_SYSTEM_STREAM_LINKS=1,
       # GRACE_PERIOD, BATCH_SIZE, MAX_DURATION, THROTTLE, POLICY, SERIALIZER and STREAMS (names
       # separated by commas).
       def self.argv_from_env(env)
@@ -92,6 +94,10 @@ module RubyEventStore
               "--i-understand-global-position-gaps",
               "Confirm policy purge: removed events leave gaps in global positions",
             ) { runner[:confirm] = Runner::PURGE_CONFIRMATION }
+            o.on(
+              "--keep-system-stream-links",
+              "With policy purge, keep events that only $ streams (such as $by_type_) still link to",
+            ) { runner[:purge_system_stream_links] = false }
             o.on("--stream NAME", "Only this stream; may be repeated") do |name|
               (runner[:streams] = Array(runner[:streams])) << name
             end

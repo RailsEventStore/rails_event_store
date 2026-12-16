@@ -224,6 +224,7 @@ Options:
 | `--stream NAME` | all | Only this stream; can be repeated. |
 | `--policy NAME` | `links_only` | `links_only` or `purge`. |
 | `--i-understand-global-position-gaps` | | Required by `--policy purge`. |
+| `--keep-system-stream-links` | | With `--policy purge`, keep events that only `$` streams still link to. See [System stream links](#system-stream-links). |
 | `--serializer NAME` | `yaml` | `yaml` or `json`: the serializer of your event store. |
 
 The grace period is the window in which a mistake can be undone with `restore_stream`. It also applies to retention: entries marked by `max_count` or `max_age` are removed after the grace period, not at once. On MySQL a longer grace period means a longer read degradation (see above).
@@ -281,10 +282,18 @@ RubyEventStore::Scavenger::Job.perform_later(
 
 The dry run is still the default and reports `to purge N` for each stream. The grace period (7 days) and `--force` work as for SWEEP.
 
+#### System stream links
+
+Streams starting with `$`, other than the metadata streams `$$`, are system streams: indexes RES builds from events, such as `$by_type_…`, `$by_correlation_id_…` and `$by_causation_id_…` of [linking by metadata](./link). They cannot have metadata, so they can never be truncated or soft deleted, and their links would keep every event alive.
+
+By default they do not: `purge` deletes an event once no stream other than system streams links to it, and in the same transaction removes its links from system streams first. The event disappears from `$by_type_…` together with the global stream. An event still linked from any other stream keeps all its links, system ones included. `StreamScavenged` and the reports count only the links removed from the scavenged stream.
+
+To keep the behaviour where any link keeps an event, pass `purge_system_stream_links: false` to the runner (`--keep-system-stream-links`, `KEEP_SYSTEM_STREAM_LINKS=1`). Then an event linked by `LinkByEventType` is never purged. `links_only` never touches system streams.
+
 What gets purged and what does not:
 
-- Only events of links that this very run removes, and only once no link to them is left. An event linked into several streams lives as long as its longest-kept link.
-- Never purged: the event of the position anchor, the event of the tombstone, metadata events in `$$` streams, events still linked from any stream, events whose last link was removed earlier (by `links_only` or `delete_stream`: switching to `purge` later does not collect them) and events never linked to any stream (appended to the global stream only).
+- Only events of links that this very run removes, and only once no link to them is left apart from links in system streams. An event linked into several streams lives as long as its longest-kept link.
+- Never purged: the event of the position anchor, the event of the tombstone, metadata events in `$$` streams, events still linked from any stream other than a system stream, events whose last link was removed earlier (by `links_only` or `delete_stream`: switching to `purge` later does not collect them) and events never linked to any stream (appended to the global stream only).
 - The dry run counts per stream, so an event linked from several streams that are all due to be swept counts for none of them. The real run removes it at the last of those streams.
 
 `StreamScavenged` records the number of removed events in `removed_events`. While purging, `res-scavenge status` prints `purging`. The notification `scavenge_stream.ruby_event_store` carries `purged`, and `scavenge_batch.ruby_event_store` has the phase `purge`.
@@ -295,6 +304,6 @@ Deletion tools complement, not replace, the approaches from [GDPR considerations
 
 1. **Encryption with a key you can forget** (cryptographic erasure), together with `update_messages` for data already stored. It leaves no gaps in global positions, does not need the scavenger and works backwards.
 2. **`max_age`** for data that is supposed to expire anyway. It counts from the time an event entered a stream, so it is a time limit on streams, not "the event is gone after N days": an event linked into several streams is physically removed only when its last link is gone, so it lives as long as the longest-kept of its links. Remember the staleness window and the grace period.
-3. **`:purge`**, the right to be forgotten when encryption was not used. The last resort, with full awareness of the gaps it leaves in global positions, and only after a verified backup.
+3. **`:purge`**, the right to be forgotten when encryption was not used. Tombstone each stream that holds the person's events, then soft delete it: without the tombstone the newest event stays as the position anchor. The last resort, with full awareness of the gaps it leaves in global positions, and only after a verified backup.
 
 Soft delete and `links_only` do not make data disappear from the database: the events remain. They are not a means of erasing personal data.

@@ -13,6 +13,9 @@ module RubyEventStore
     # selected apart because MySQL takes no LIMIT in a subquery of IN. PURGE deletes the rows
     # of a batch, then, in the same transaction, the rows of event_store_events no row of
     # event_store_events_in_streams points to any more, so the foreign key on event_id holds.
+    # With purge_system_stream_links links from system streams (names starting with "$", but
+    # not meta streams "$$") do not keep an event alive: once no other stream links to it, PURGE
+    # deletes those links before the event.
     class ScavengeStrategy
       def initialize(model_factory: WithDefaultModels.new)
         @model_factory = model_factory
@@ -24,7 +27,7 @@ module RubyEventStore
         scope.pluck(:stream).map { |name| Stream.new(name) }
       end
 
-      def plan(stream, now:, sweep_before:, purge: false)
+      def plan(stream, now:, sweep_before:, purge: false, purge_system_stream_links: false)
         boundaries = boundaries(stream, now)
         boundary = boundaries.values.max
         sweepable = sweepable(stream, sweep_before)
@@ -34,7 +37,8 @@ module RubyEventStore
           reasons: boundaries.keys,
           to_mark: count(markable(stream, boundary)),
           to_sweep: count(sweepable),
-          to_purge: purge ? count(sweepable.where(linked_elsewhere(stream).exists.not)) : 0,
+          to_purge:
+            purge ? count(sweepable.where(linked_elsewhere(stream, purge_system_stream_links).exists.not)) : 0,
         )
       end
 
@@ -48,11 +52,13 @@ module RubyEventStore
         delete_swept(ids, before)
       end
 
-      def purge(stream, batch_size, before:)
+      def purge(stream, batch_size, before:, purge_system_stream_links: false)
         stream_klass.transaction do
           rows = sweepable(stream, before).order(id: :asc).limit(batch_size).pluck(:id, :event_id)
           links = delete_swept(rows.map(&:first), before)
-          [links, event_klass.where(event_id: rows.map(&:last)).where(links_to_event.exists.not).delete_all]
+          event_ids = rows.map(&:last)
+          delete_system_stream_links(event_ids) if purge_system_stream_links
+          [links, event_klass.where(event_id: event_ids).where(links_to_event.exists.not).delete_all]
         end
       end
 
@@ -72,13 +78,37 @@ module RubyEventStore
         stream_klass.where(id: ids).where(stream_table[:truncated_at].lt(before)).delete_all
       end
 
-      # Rows linking the event of a row of the stream to another stream.
-      def linked_elsewhere(stream)
-        others = stream_table.alias("others")
-        Arel::SelectManager
-          .new(others)
-          .project(others[:id])
-          .where(others[:event_id].eq(stream_table[:event_id]).and(others[:stream].not_eq(stream.name)))
+      # Links of the given events that no stream other than system streams links to any more.
+      def delete_system_stream_links(event_ids)
+        delete_rows(stream_klass.where(event_id: event_ids).where(links_of_event(not_system_stream(others)).exists.not))
+      end
+
+      # Row ids are selected apart, as MySQL takes no subquery on the table it deletes from.
+      # Elsewhere the subquery works, so mutant's removal of pluck is equivalent.
+      # mutant:disable
+      def delete_rows(scope)
+        stream_klass.where(id: scope.pluck(:id)).delete_all
+      end
+
+      # Rows linking the event of a row of the stream to another stream; without system streams
+      # when their links do not keep events.
+      def linked_elsewhere(stream, purge_system_stream_links)
+        condition = others[:stream].not_eq(stream.name)
+        condition = condition.and(not_system_stream(others)) if purge_system_stream_links
+        links_of_event(condition)
+      end
+
+      # Other rows linking the event of a row, matching condition.
+      def links_of_event(condition)
+        Arel::SelectManager.new(others).project(others[:id]).where(others[:event_id].eq(stream_table[:event_id]).and(condition))
+      end
+
+      def others
+        stream_table.alias("others")
+      end
+
+      def not_system_stream(table)
+        table[:stream].does_not_match("$%").or(table[:stream].matches("$$%"))
       end
 
       # Rows linking the event of a row of event_store_events to any stream.

@@ -662,6 +662,32 @@ module RubyEventStore
           expect { client.publish(RubyEventStore::Event.new, stream_name: "Order$1") }.to raise_error(StreamTombstoned)
         end
 
+        specify "removes the links of system streams with the events by default" do
+          client.subscribe_to_all_events(LinkByEventType.new(event_store: client))
+          event_ids = publish("Order$1", 3)
+          client.soft_delete_stream("Order$1")
+          sweep_day
+
+          expect(purger.call.purged).to eq(2)
+          expect(purger.call(dry_run: false).purged).to eq(2)
+          expect(events?(event_ids)).to eq([false, false, true])
+          expect(read("$by_type_RubyEventStore::Event")).to eq(event_ids.last(1))
+        end
+
+        specify "keeps events system streams link to with purge_system_stream_links: false" do
+          client.subscribe_to_all_events(LinkByEventType.new(event_store: client))
+          event_ids = publish("Order$1", 3)
+          client.soft_delete_stream("Order$1")
+          sweep_day
+
+          expect(purger(purge_system_stream_links: false).call.purged).to eq(0)
+          report = purger(purge_system_stream_links: false).call(dry_run: false)
+
+          expect([report.swept, report.purged]).to eq([2, 0])
+          expect(events?(event_ids)).to eq([true] * 3)
+          expect(read("$by_type_RubyEventStore::Event")).to eq(event_ids)
+        end
+
         specify "records StreamScavenged with the events removed" do
           publish("Order$1", 3)
           client.soft_delete_stream("Order$1")

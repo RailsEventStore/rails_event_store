@@ -27,7 +27,10 @@ module RubyEventStore
     # the global stream may not expect, so the runner refuses it unless
     # confirm: :i_understand_global_position_gaps is passed. Only events of links a :purge run
     # removes itself go: an event whose last link went earlier (by :links_only or delete_stream)
-    # stays.
+    # stays. Links from system streams (names starting with "$", such as "$by_type_<type>", but not
+    # meta streams "$$") are indexes of events, so by default they do not keep an event alive:
+    # :purge removes them together with the event once no other stream links to it. With
+    # purge_system_stream_links: false they count as any other link, and such an event stays.
     #
     # A dry run is the default: it changes nothing, takes no lock, writes no status, starts from
     # the first stream, and reports what a run would mark and sweep now.
@@ -65,6 +68,7 @@ module RubyEventStore
         max_duration: 300,
         throttle: 0,
         streams: :all,
+        purge_system_stream_links: true,
         base: ::ActiveRecord::Base,
         state: State.new(base: base),
         lock: Lock.new(base: base, state: state),
@@ -89,6 +93,7 @@ module RubyEventStore
         @max_duration = max_duration
         @throttle = throttle
         @streams = streams
+        @purge_system_stream_links = purge_system_stream_links
         @state = state
         @lock = lock
         @instrumentation = instrumentation
@@ -120,6 +125,7 @@ module RubyEventStore
                   :max_duration,
                   :throttle,
                   :streams,
+                  :purge_system_stream_links,
                   :state,
                   :lock,
                   :instrumentation,
@@ -172,7 +178,14 @@ module RubyEventStore
 
       def scavenge(stream, cursor)
         now = clock.call
-        plan = strategy.plan(stream, now: now, sweep_before: now - grace_period, purge: policy.purge?)
+        plan =
+          strategy.plan(
+            stream,
+            now: now,
+            sweep_before: now - grace_period,
+            purge: policy.purge?,
+            purge_system_stream_links: purge_system_stream_links,
+          )
         return if plan.empty?
         counts = { mark: 0, sweep: 0, purge: 0 }
         instrumentation.instrument(
@@ -213,7 +226,9 @@ module RubyEventStore
 
       # One batch of SWEEP: the links removed and, with policy :purge, the events removed after them.
       def remove(stream, before)
-        return strategy.purge(stream, batch_size, before: before) if policy.purge?
+        if policy.purge?
+          return strategy.purge(stream, batch_size, before: before, purge_system_stream_links: purge_system_stream_links)
+        end
         [strategy.sweep(stream, batch_size, before: before), 0]
       end
 

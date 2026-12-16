@@ -17,7 +17,7 @@
 #     Streams with metadata, ordered by name, at most limit of them, those with a name
 #     greater than after (every one when after is nil). Meta streams are never listed.
 #
-#   plan(stream, now:, sweep_before:, purge: false) => Scavenger::Plan
+#   plan(stream, now:, sweep_before:, purge: false, purge_system_stream_links: false) => Scavenger::Plan
 #     Changes nothing. The boundary is the furthest of:
 #       truncate_before / soft_delete - the hide boundary recorded by truncate_stream /
 #                                       soft_delete_stream (marking interrupted midway is
@@ -30,6 +30,8 @@
 #     the tombstone sentinel. With purge: true to_purge counts the events of those entries
 #     that no other stream links to (0 otherwise); an event linked from several streams that
 #     are all due to be swept is counted for none of them, as only the last sweep removes it.
+#     With purge_system_stream_links: true links from system streams (names starting with "$",
+#     but not meta streams "$$") do not count as links to another stream.
 #
 #   mark(plan, batch_size, now:) => Integer
 #     Hides at most batch_size visible entries of plan.stream up to plan.boundary, oldest
@@ -43,7 +45,7 @@
 #     sentinel, so the last stream version and the tombstone survive a full sweep. Events stay
 #     in the global stream. Returns how many it removed; 0 when none is left.
 #
-#   purge(stream, batch_size, before:) => [Integer, Integer]
+#   purge(stream, batch_size, before:, purge_system_stream_links: false) => [Integer, Integer]
 #     Removes links as sweep does, then, in the same transaction, each event of a removed link
 #     that no stream links to any more (checked per event). Links go first, so a foreign key
 #     from links to events holds. Leaves gaps in global positions. Never removes an event that
@@ -51,6 +53,9 @@
 #     events of meta streams, an event linked to another stream; nor an event whose last link
 #     was removed before (by sweep or delete_stream) or that was never linked. Returns how many
 #     links and how many events it removed; [0, 0] when no link is left to remove.
+#     With purge_system_stream_links: true links from system streams do not keep an event: when
+#     no other stream links to it, its system stream links go in the same transaction, before
+#     the event. They are not counted in the links removed.
 #
 # Every call is idempotent on the state it finds: repeating a run after an interruption
 # finishes it.
@@ -63,6 +68,7 @@ module RubyEventStore
     let(:strategy) { mk_strategy.call }
     let(:stream) { Stream.new("scavenge-#{SecureRandom.uuid}") }
     let(:other_stream) { Stream.new("scavenge-#{SecureRandom.uuid}") }
+    let(:system_stream) { Stream.new("$by_type_scavenge-#{SecureRandom.uuid}") }
     let(:far_future) { Time.now.utc + 365 * 24 * 3600 }
 
     def append(stream, count, expected_version = ExpectedVersion.auto, **record)
@@ -111,12 +117,12 @@ module RubyEventStore
       nil until repository.unmark_truncated(stream, 100).zero?
     end
 
-    def plan(stream, now: Time.now.utc, sweep_before: Time.now.utc, purge: false)
-      strategy.plan(stream, now: now, sweep_before: sweep_before, purge: purge)
+    def plan(stream, now: Time.now.utc, sweep_before: Time.now.utc, purge: false, **options)
+      strategy.plan(stream, now: now, sweep_before: sweep_before, purge: purge, **options)
     end
 
-    def to_purge(stream, sweep_before: far_future)
-      plan(stream, sweep_before: sweep_before, purge: true).to_purge
+    def to_purge(stream, sweep_before: far_future, **options)
+      plan(stream, sweep_before: sweep_before, purge: true, **options).to_purge
     end
 
     def mark(stream, now: Time.now.utc)
@@ -136,16 +142,20 @@ module RubyEventStore
       swept
     end
 
-    def purge(stream, before: far_future)
+    def purge(stream, before: far_future, **options)
       removed = [0, 0]
-      until (batch = strategy.purge(stream, 100, before: before)).first.zero?
+      until (batch = strategy.purge(stream, 100, before: before, **options)).first.zero?
         removed = removed.zip(batch).map(&:sum)
       end
       removed
     end
 
-    def link(event_ids, stream)
-      repository.link_to_stream(event_ids, stream, ExpectedVersion.auto)
+    def link(event_ids, stream, expected_version = ExpectedVersion.auto)
+      repository.link_to_stream(event_ids, stream, expected_version)
+    end
+
+    def link_by_type(event_ids)
+      event_ids.each { |event_id| link([event_id], system_stream, ExpectedVersion.any) }
     end
 
     def events?(event_ids)
@@ -470,6 +480,27 @@ module RubyEventStore
 
         expect(to_purge(stream)).to eq(0)
         expect(to_purge(other_stream)).to eq(2)
+      end
+
+      specify "counts no event a system stream links to to purge, unless asked" do
+        event_ids = append(stream, 4)
+        link_by_type(event_ids)
+        link(event_ids.take(1), other_stream)
+        soft_delete(stream)
+        mark_truncated(stream)
+
+        expect(to_purge(stream)).to eq(0)
+        expect(to_purge(stream, purge_system_stream_links: false)).to eq(0)
+        expect(to_purge(stream, purge_system_stream_links: true)).to eq(2)
+      end
+
+      specify "counts no event a meta stream links to to purge" do
+        event_ids = append(stream, 3)
+        link(event_ids.take(1), Stream.new("$$scavenge-#{SecureRandom.uuid}"), ExpectedVersion.any)
+        soft_delete(stream)
+        mark_truncated(stream)
+
+        expect(to_purge(stream, purge_system_stream_links: true)).to eq(1)
       end
 
       specify "plans only the given stream" do
@@ -930,6 +961,81 @@ module RubyEventStore
 
         expect(purge(stream)).to eq([2, 2])
         expect(purge(stream)).to eq([0, 0])
+      end
+
+      specify "keeps an event a system stream links to, unless asked" do
+        event_ids = append(stream, 3)
+        link_by_type(event_ids)
+        soft_delete(stream)
+        mark_truncated(stream)
+
+        expect(purge(stream)).to eq([2, 0])
+        expect(events?(event_ids)).to eq([true, true, true])
+        expect(read_ids(system_stream)).to eq(event_ids)
+      end
+
+      specify "removes the system stream links of a purged event, then the event" do
+        event_ids = append(stream, 3)
+        kept = append(other_stream, 1)
+        link_by_type([event_ids.first, kept.first, *event_ids.drop(1)])
+        soft_delete(stream)
+        mark_truncated(stream)
+
+        expect(purge(stream, purge_system_stream_links: true)).to eq([2, 2])
+        expect(events?(event_ids + kept)).to eq([false, false, true, true])
+        expect(read_ids(system_stream)).to eq([kept.first, event_ids.last])
+      end
+
+      specify "keeps the system stream links of events it does not purge" do
+        global = append(Stream.new(GLOBAL_STREAM), 1, ExpectedVersion.any)
+        hidden = append(other_stream, 2)
+        event_ids = append(stream, 2)
+        link_by_type(global + hidden + event_ids)
+        soft_delete(other_stream)
+        mark_truncated(other_stream)
+        soft_delete(stream)
+        mark_truncated(stream)
+
+        expect(purge(stream, purge_system_stream_links: true)).to eq([1, 1])
+        expect(read_ids(system_stream)).to eq(global + hidden + event_ids.last(1))
+      end
+
+      specify "keeps the system stream links of an event another stream links to" do
+        event_ids = append(stream, 3)
+        link_by_type(event_ids)
+        link(event_ids.take(1), other_stream)
+        soft_delete(stream)
+        mark_truncated(stream)
+
+        expect(purge(stream, purge_system_stream_links: true)).to eq([2, 1])
+        expect(events?(event_ids)).to eq([true, false, true])
+        expect(read_ids(system_stream)).to eq([event_ids.first, event_ids.last])
+      end
+
+      specify "keeps an event a meta stream links to" do
+        event_ids = append(stream, 3)
+        link_by_type(event_ids)
+        meta_stream = Stream.new("$$scavenge-#{SecureRandom.uuid}")
+        link(event_ids.take(1), meta_stream, ExpectedVersion.any)
+        soft_delete(stream)
+        mark_truncated(stream)
+
+        expect(purge(stream, purge_system_stream_links: true)).to eq([2, 1])
+        expect(events?(event_ids)).to eq([true, false, true])
+        expect(read_ids(system_stream)).to eq([event_ids.first, event_ids.last])
+        expect(read_ids(meta_stream)).to eq(event_ids.take(1))
+      end
+
+      specify "removes what plan counted with system stream links" do
+        event_ids = append(stream, 5)
+        link_by_type(event_ids)
+        link(event_ids.take(1), other_stream)
+        soft_delete(stream)
+        mark_truncated(stream)
+        planned = plan(stream, sweep_before: far_future, purge: true, purge_system_stream_links: true)
+
+        expect(purge(stream, purge_system_stream_links: true)).to eq([planned.to_sweep, planned.to_purge])
+        expect(planned.to_purge).to eq(3)
       end
     end
   end

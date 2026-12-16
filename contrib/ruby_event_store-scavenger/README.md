@@ -110,6 +110,12 @@ a link to a missing event; with the foreign key that link is refused.
 `purge` never removes the event of the position anchor (its link stays), the tombstone
 sentinel's event, or the metadata events in the `$$` meta streams.
 
+Links from system streams (names starting with `$`, such as `$by_type_<type>`, other than the
+`$$` meta streams) do not keep an event alive by default: once no other stream links to it,
+`purge` removes them in the same transaction, before the event. Pass
+`purge_system_stream_links: false` to the runner (`--keep-system-stream-links`,
+`KEEP_SYSTEM_STREAM_LINKS=1` for the rake task) to count them like any other link.
+
 ## What it never removes
 
 - an entry before it was hidden for the whole grace period;
