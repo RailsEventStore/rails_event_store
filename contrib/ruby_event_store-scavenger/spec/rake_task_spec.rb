@@ -56,6 +56,19 @@ module RubyEventStore
         expect { invoke("res:scavenge:status") }.to output(/\Astatus: idle/).to_stdout
       end
 
+      specify "tasks load the environment defined after them, as Rails defines it after railtie tasks" do
+        loaded = []
+        Rake::Task.define_task(:environment) { loaded << :environment }
+
+        expect { invoke("res:scavenge") }.to output.to_stdout
+        Rake::Task[:environment].reenable
+        expect { invoke("res:scavenge:status") }.to output.to_stdout
+
+        expect(loaded).to eq(%i[environment environment])
+      ensure
+        Rake::Task[:environment].clear
+      end
+
       specify "res:scavenge:migration" do
         Dir.mktmpdir do |dir|
           with_env("MIGRATION_PATH" => dir) do
