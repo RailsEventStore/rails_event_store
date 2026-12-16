@@ -98,7 +98,9 @@ The `$$` streams are the audit trail of administrative actions on a stream: who,
 
 ### Reserved names
 
-Stream names starting with `$` are reserved by the decorator and cannot be appended to or linked to by your code. An application that already has streams starting with `$` cannot append to them once the decorator is on. The prefix is not configurable.
+Stream names starting with `$` belong to RES itself: the streams of [linking by metadata](./link) (`$by_type_…`, `$by_correlation_id_…`, `$by_causation_id_…`) and the metadata streams `$$…`. **Neither they nor the global stream can have metadata**: `set_stream_metadata`, `truncate_stream`, `soft_delete_stream`, `restore_stream`, `tombstone_stream` and `stream_metadata` raise `InvalidStreamMetadata` for them. Appending and linking to them works as before, so linking by metadata is not affected.
+
+Only the metadata streams, starting with `$$`, refuse `append` and `link` with `ReservedInternalName`: they are written by the decorator alone. An application that already has streams starting with `$$` cannot append to them once the decorator is on. The prefixes are not configurable.
 
 ## Retention
 

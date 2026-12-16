@@ -670,18 +670,43 @@ module RubyEventStore
       let(:decorated) { StreamMetadataAwareRepository.new(repository) }
       let(:client) { Client.new(repository: decorated) }
 
-      specify "reserves stream names starting with $ for append and link" do
+      specify "reserves meta streams for append and link" do
         client.append(event = StreamMetadataLintEvent.new, stream_name: "some")
 
         expect { client.append(StreamMetadataLintEvent.new, stream_name: "$$some") }.to raise_error(ReservedInternalName)
-        expect { client.link(event.event_id, stream_name: "$some") }.to raise_error(ReservedInternalName)
-        expect { client.append(StreamMetadataLintEvent.new, stream_name: "some$") }.not_to raise_error
+        expect { client.link(event.event_id, stream_name: "$$some") }.to raise_error(ReservedInternalName)
+        expect { client.append(StreamMetadataLintEvent.new, stream_name: "some$$") }.not_to raise_error
       end
 
-      specify "refuses metadata of a reserved stream" do
-        expect { client.set_stream_metadata("$$some", max_count: 1) }.to raise_error(ReservedInternalName)
-        expect { client.soft_delete_stream("$some") }.to raise_error(ReservedInternalName)
-        expect { client.stream_metadata("$some") }.to raise_error(ReservedInternalName)
+      specify "appends and links to other streams starting with $" do
+        client.append(event = StreamMetadataLintEvent.new, stream_name: "$some")
+        client.link(event.event_id, stream_name: "$by_type_some")
+
+        expect(client.read.stream("$some").to_a).to eq([event])
+        expect(client.read.stream("$by_type_some").to_a).to eq([event])
+      end
+
+      specify "refuses metadata of streams starting with $" do
+        %w[$$some $some $by_type_some].each do |stream_name|
+          expect { client.set_stream_metadata(stream_name, max_count: 1) }.to raise_error(InvalidStreamMetadata)
+          expect { client.truncate_stream(stream_name, before: 1) }.to raise_error(InvalidStreamMetadata)
+          expect { client.soft_delete_stream(stream_name) }.to raise_error(InvalidStreamMetadata)
+          expect { client.restore_stream(stream_name) }.to raise_error(InvalidStreamMetadata)
+          expect { client.tombstone_stream(stream_name) }.to raise_error(InvalidStreamMetadata)
+          expect { client.stream_metadata(stream_name) }.to raise_error(InvalidStreamMetadata)
+        end
+        expect(client.read.to_a).to be_empty
+      end
+
+      specify "keeps linking by metadata working" do
+        client.subscribe_to_all_events(LinkByEventType.new(event_store: client))
+        client.subscribe_to_all_events(LinkByCorrelationId.new(event_store: client))
+        client.subscribe_to_all_events(LinkByCausationId.new(event_store: client))
+
+        client.publish(event = StreamMetadataLintEvent.new, stream_name: "some")
+
+        expect(client.read.stream("$by_type_#{StreamMetadataLintEvent.name}").to_a).to eq([event])
+        expect(client.read.stream("$by_correlation_id_#{event.correlation_id}").to_a).to eq([event])
       end
 
       specify "refuses append and link to a tombstoned stream with :auto" do

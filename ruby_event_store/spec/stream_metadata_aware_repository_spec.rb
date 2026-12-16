@@ -92,6 +92,19 @@ module RubyEventStore
         expect(registry).to have_received(:tombstoned?).with(stream).twice
       end
 
+      specify "pass streams starting with $ unchanged without asking the registry" do
+        registry = instance_double(StreamMetadataRegistry)
+        repository = StreamMetadataAwareRepository.new(inner, registry: registry)
+        records = [SRecord.new]
+        by_type = Stream.new("$by_type_X")
+
+        expect(inner).to receive(:append_to_stream).with(records, by_type, ExpectedVersion.auto)
+        expect(inner).to receive(:link_to_stream).with(["a"], by_type, ExpectedVersion.any)
+
+        repository.append_to_stream(records, by_type, ExpectedVersion.auto)
+        repository.link_to_stream(["a"], by_type, ExpectedVersion.any)
+      end
+
       specify "pass the global stream unchanged without asking the registry" do
         registry = instance_double(StreamMetadataRegistry)
         repository = StreamMetadataAwareRepository.new(inner, registry: registry)
@@ -147,6 +160,18 @@ module RubyEventStore
         expect { repository.soft_delete_stream(global_stream, expected_version: ExpectedVersion.any) }.to raise_error(
           InvalidStreamMetadata,
         )
+      end
+
+      specify "refuses metadata of the global stream and of streams starting with $ alike" do
+        [global_stream, Stream.new("$"), Stream.new("$by_type_X"), Stream.new("$$some")].each do |own_stream|
+          expect do
+            repository.set_stream_metadata(own_stream, max_count: 1, max_age: nil, expected_version: ExpectedVersion.any)
+          end.to raise_error(InvalidStreamMetadata)
+          expect do
+            repository.tombstone_stream(own_stream, expected_version: ExpectedVersion.any)
+          end.to raise_error(InvalidStreamMetadata)
+        end
+        expect(repository.stream_metadata(Stream.new("some$"))).to eq(StreamMetadata.none)
       end
 
       specify "writes metadata records" do

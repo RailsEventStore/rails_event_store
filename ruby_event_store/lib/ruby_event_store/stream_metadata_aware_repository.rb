@@ -14,7 +14,10 @@ module RubyEventStore
   # truncate, soft delete and restore raise StreamMetadataNotSupported, while retention settings
   # and tombstones still work there.
   #
-  # Stream names starting with "$" are reserved: "$$<name>" holds the metadata events of <name>.
+  # Streams starting with "$" belong to RES itself, such as "$by_type_<type>" and the meta streams
+  # "$$<name>", which hold the metadata events of <name>. Neither they nor the global stream can have
+  # metadata. Meta streams cannot be appended or linked to; other "$" streams can, so linking by
+  # metadata keeps working.
   #
   # Each metadata method takes the metadata of the event it writes: the client passes it enriched
   # as for publish (request metadata, correlation_id, timestamp, valid_at); the decorator's clock
@@ -26,7 +29,8 @@ module RubyEventStore
   class StreamMetadataAwareRepository
     extend Forwardable
 
-    RESERVED_PREFIX = "$"
+    OWN_STREAM_PREFIX = "$"
+    META_STREAM_PREFIX = "$$"
     NATIVE_TIER = %i[
       supports_native_truncation?
       last_stream_version_and_tombstone
@@ -79,7 +83,7 @@ module RubyEventStore
     # deleting would drop its sentinel. On a truncated or soft deleted stream the deletion is
     # followed by StreamRestored, so that the metadata no longer describes entries that are gone.
     def delete_stream(stream, metadata: EMPTY_HASH, &published)
-      return repository.delete_stream(stream) if stream.global? || stream.name.start_with?(RESERVED_PREFIX)
+      return repository.delete_stream(stream) if stream.global? || stream.name.start_with?(OWN_STREAM_PREFIX)
       stream_metadata = stream_metadata(stream)
       raise StreamTombstoned if stream_metadata.tombstoned?
       result = repository.delete_stream(stream)
@@ -161,7 +165,7 @@ module RubyEventStore
     attr_reader :repository, :registry, :batch_size, :clock, :native, :publish_metadata_events
 
     def writable_version(stream, expected_version)
-      return expected_version if stream.global?
+      return expected_version if stream.global? || stream.name.start_with?(OWN_STREAM_PREFIX)
       return auto_version(stream) if native && expected_version.auto?
       raise StreamTombstoned if registry.tombstoned?(stream)
       expected_version
@@ -245,12 +249,11 @@ module RubyEventStore
     end
 
     def ensure_not_reserved(stream)
-      raise ReservedInternalName if !stream.global? && stream.name.start_with?(RESERVED_PREFIX)
+      raise ReservedInternalName if !stream.global? && stream.name.start_with?(META_STREAM_PREFIX)
     end
 
     def ensure_metadata_stream(stream)
-      raise InvalidStreamMetadata if stream.global?
-      ensure_not_reserved(stream)
+      raise InvalidStreamMetadata if stream.global? || stream.name.start_with?(OWN_STREAM_PREFIX)
     end
 
     def ensure_truncation(stream)
