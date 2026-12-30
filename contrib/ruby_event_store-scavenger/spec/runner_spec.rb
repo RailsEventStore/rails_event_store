@@ -439,6 +439,65 @@ module RubyEventStore
           expect(scavenged("Order$1")).to eq([])
         end
 
+        specify "records StreamScavenged for links removed before a sweep error" do
+          publish("Order$1", 5)
+          client.soft_delete_stream("Order$1")
+          sweep_day
+          calls = 0
+          allow(strategy).to receive(:sweep).and_wrap_original do |original, stream, batch_size, before:|
+            calls += 1
+            raise "boom" if calls > 1
+            original.call(stream, batch_size, before: before)
+          end
+
+          expect { runner(batch_size: 2).call(dry_run: false) }.to raise_error("boom")
+
+          removed = 5 - links("Order$1")
+          expect(removed).to eq(2)
+          expect(scavenged("Order$1").map { |event| event.data.fetch("removed_links") }).to eq([removed])
+          expect(client.restore_stream("Order$1").missing).to eq(removed)
+        end
+
+        specify "records StreamScavenged when appending it races with another metadata write" do
+          skip "sqlite memory databases are not shared across connections" if SpecHelper.new.sqlite?
+          publish("Order$1", 3)
+          client.soft_delete_stream("Order$1")
+          sweep_day
+          raced = false
+          allow(repository).to receive(:append_stream_metadata).and_wrap_original do |original, record, stream, version|
+            unless record.event_type.eql?(StreamMetadataEvents::StreamScavenged.name)
+              next original.call(record, stream, version)
+            end
+
+            callback = ->(*, payload) do
+              sql = payload[:sql].to_s
+              if !raced && sql.include?("ORDER BY position DESC") && sql.include?("event_store_events_in_streams")
+                raced = true
+                Thread.new do
+                  other_repository = ActiveRecord::EventRepository.new(serializer: SpecHelper.serializer)
+                  other_client = Client.new(repository: StreamMetadataAwareRepository.new(other_repository))
+                  other_client.set_stream_metadata("Order$1", max_count: 1)
+                ensure
+                  ::ActiveRecord::Base.connection_pool.release_connection
+                end.join
+              end
+            end
+            ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+              original.call(record, stream, version)
+            end
+          end
+
+          begin
+            runner.call(dry_run: false)
+          rescue WrongExpectedEventVersion
+          end
+
+          expect(raced).to be(true)
+          expect(links("Order$1")).to eq(1)
+          expect(scavenged("Order$1").map { |event| event.data.fetch("removed_links") }).to eq([2])
+          expect(client.restore_stream("Order$1").missing).to eq(2)
+        end
+
         specify "is idempotent" do
           publish("Order$1", 3)
           client.set_stream_metadata("Order$1", max_count: 1)
