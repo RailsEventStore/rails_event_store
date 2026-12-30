@@ -49,6 +49,7 @@ module RubyEventStore
         -> { repository.append_stream_metadata(record, stream, ExpectedVersion.any) },
         -> { repository.mark_truncated(stream, 10) },
         -> { repository.unmark_truncated(stream, 10) },
+        -> { repository.delete_stream(stream) },
       ].each do |operation|
         thread = nil
         repository.instance_variable_get(:@mutex).synchronize do

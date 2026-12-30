@@ -388,6 +388,24 @@ module RubyEventStore
         expect(repository.stream_metadata(stream).truncate_before).to eq(10)
       end
 
+      specify "refuses a second StreamTombstoned" do
+        append(repository, stream, 2)
+        write(repository, StreamMetadataEvents::StreamTombstoned, stream)
+
+        expect { write(repository, StreamMetadataEvents::StreamTombstoned, stream) }.to raise_error(StreamTombstoned)
+        expect(repository.last_stream_version_and_tombstone(stream)).to eq([2, true])
+        expect(read(repository, StreamMetadata.meta_stream(stream)).size).to eq(1)
+      end
+
+      specify "refuses delete_stream of a tombstoned stream" do
+        event_ids = append(repository, stream, 2)
+        write(repository, StreamMetadataEvents::StreamTombstoned, stream)
+
+        expect { repository.delete_stream(stream) }.to raise_error(StreamTombstoned)
+        expect(read_ids(repository, stream)).to eq(event_ids)
+        expect(repository.last_stream_version_and_tombstone(stream)).to eq([2, true])
+      end
+
       specify "tombstones with a hidden sentinel at the next position" do
         event_ids = append(repository, stream, 2)
 

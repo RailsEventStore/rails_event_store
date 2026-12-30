@@ -51,7 +51,16 @@ module RubyEventStore
       end
 
       def delete_stream(stream)
-        stream_klass.where(stream: stream.name).delete_all
+        unless metadata_klass.table_exists?
+          return stream_klass.where(stream: stream.name).delete_all
+        end
+
+        start_transaction do
+          row = lock_metadata_row(stream)
+          raise StreamTombstoned if row.tombstoned_at
+          stream_klass.where(stream: stream.name).delete_all
+          discard_empty_metadata_row(stream)
+        end
       end
 
       def has_event?(event_id)
@@ -128,11 +137,17 @@ module RubyEventStore
 
       def append_stream_metadata(record, stream, expected_version)
         start_transaction do
+          row = lock_metadata_row(stream)
+          if record.event_type.eql?(StreamMetadataEvents::StreamTombstoned.name) && row.tombstoned_at
+            raise StreamTombstoned
+          end
+
           highest_position, highest_id =
             stream_klass.where(stream: stream.name).pick("MAX(position)", "MAX(id)")
           check_stream_version(expected_version, highest_position, highest_id)
           append_to_stream([record], StreamMetadata.meta_stream(stream), ExpectedVersion.auto)
           materialise_metadata(record, stream, highest_position, highest_id)
+          discard_empty_metadata_row(stream)
         end
         self
       rescue ::ActiveRecord::RecordNotUnique => e
@@ -258,6 +273,22 @@ module RubyEventStore
 
       def hide_boundary(stream)
         metadata_klass.where(stream: stream.name).pick(:truncated_upto_id)
+      end
+
+      def lock_metadata_row(stream)
+        row = metadata_klass.lock.find_by(stream: stream.name)
+        return row if row
+
+        begin
+          metadata_klass.transaction(requires_new: true) { metadata_klass.insert_all!([{ stream: stream.name }]) }
+        rescue ::ActiveRecord::RecordNotUnique
+          raise unless metadata_klass.exists?(stream: stream.name)
+        end
+        metadata_klass.lock.find_by!(stream: stream.name)
+      end
+
+      def discard_empty_metadata_row(stream)
+        metadata_klass.where(stream: stream.name, **METADATA_COLUMNS.to_h { |column| [column, nil] }).delete_all
       end
 
       def raise_error(e)
