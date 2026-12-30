@@ -205,6 +205,43 @@ module RubyEventStore
         expect(repository.stream_metadata(stream).max_count).to eq(3)
       end
 
+      specify "expected version of a metadata write is the stream version even when the meta stream is empty" do
+        append(repository, stream, 2)
+
+        expect(read(repository, StreamMetadata.meta_stream(stream))).to be_empty
+        expect do
+          write(
+            repository,
+            StreamMetadataEvents::StreamMetadataChanged,
+            stream,
+            ExpectedVersion.none,
+            max_count: 1,
+            max_age: nil,
+          )
+        end.to raise_error(WrongExpectedEventVersion)
+        expect do
+          write(
+            repository,
+            StreamMetadataEvents::StreamMetadataChanged,
+            stream,
+            ExpectedVersion.new(0),
+            max_count: 1,
+            max_age: nil,
+          )
+        end.to raise_error(WrongExpectedEventVersion)
+        write(
+          repository,
+          StreamMetadataEvents::StreamMetadataChanged,
+          stream,
+          ExpectedVersion.new(1),
+          max_count: 1,
+          max_age: nil,
+        )
+
+        expect(repository.stream_metadata(stream).max_count).to eq(1)
+        expect(read(repository, StreamMetadata.meta_stream(stream)).size).to eq(1)
+      end
+
       specify "changes nothing when expected version does not match" do
         append(repository, stream, 2)
 

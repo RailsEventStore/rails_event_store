@@ -550,6 +550,22 @@ module RubyEventStore
         end.not_to raise_error
       end
 
+      specify "expected version of a metadata write is the stream version, not the meta stream version" do
+        append(inner, stream, 2)
+
+        expect(ids(inner, Stream.new("$$some"))).to be_empty
+        expect do
+          repository.set_stream_metadata(stream, max_count: 1, max_age: nil, expected_version: ExpectedVersion.none)
+        end.to raise_error(WrongExpectedEventVersion)
+        expect do
+          repository.set_stream_metadata(stream, max_count: 1, max_age: nil, expected_version: ExpectedVersion.new(0))
+        end.to raise_error(WrongExpectedEventVersion)
+        repository.set_stream_metadata(stream, max_count: 1, max_age: nil, expected_version: ExpectedVersion.new(1))
+
+        expect(repository.stream_metadata(stream).max_count).to eq(1)
+        expect(ids(inner, Stream.new("$$some")).size).to eq(1)
+      end
+
       specify "blocks writes to a tombstoned stream with every expected version" do
         event_ids = append(inner, stream, 1)
         repository.tombstone_stream(stream, expected_version: ExpectedVersion.any)
