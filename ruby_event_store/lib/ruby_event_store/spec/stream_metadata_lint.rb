@@ -12,6 +12,8 @@
 #
 #   with_transaction { ... } - runs the block in one transaction of the repository's
 #                              storage; a repository without transactions just yields
+#   supports_mixed_any_and_positions? - true when a stream may hold both entries
+#                                       without a position (:any) and positioned entries
 #
 # == Native tier
 #
@@ -269,6 +271,17 @@ module RubyEventStore
         truncate(repository, stream, 5)
 
         expect(read_ids(repository, stream)).to eq(event_ids)
+      end
+
+      specify "truncation keeps entries without position interleaved with positioned ones" do
+        skip "repository does not allow mixing :any and positioned entries in one stream" unless helper.supports_mixed_any_and_positions?
+
+        unpositioned = append(repository, stream, 1, ExpectedVersion.any)
+        positioned = append(repository, stream, 2)
+
+        truncate(repository, stream, 1)
+
+        expect(read_ids(repository, stream)).to eq(unpositioned + positioned.drop(1))
       end
 
       specify "keeps entries appended after delete_stream visible" do
