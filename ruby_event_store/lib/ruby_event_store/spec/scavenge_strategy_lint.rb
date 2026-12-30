@@ -804,6 +804,17 @@ module RubyEventStore
 
         expect(sweep(stream)).to eq(2)
       end
+
+      specify "sweep keeps entries without position after truncation" do
+        unpositioned = append(stream, 1, ExpectedVersion.any)
+        positioned = append(stream, 2)
+        truncate(stream, 1)
+        mark(stream)
+        sweep(stream)
+
+        expect(repository.event_in_stream?(unpositioned.first, stream)).to be(true)
+        expect(read_ids(stream)).to eq(unpositioned + positioned.drop(1))
+      end
     end
 
     describe "purge" do

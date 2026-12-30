@@ -54,6 +54,10 @@ module RubyEventStore
         true
       end
 
+      def supports_mixed_any_and_positions?
+        true
+      end
+
       def supports_event_in_stream_query?
         true
       end
