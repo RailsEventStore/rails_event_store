@@ -29,7 +29,7 @@ Gem::Specification.new do |spec|
 
   spec.required_ruby_version = ">= 3.3"
 
-  spec.add_dependency "ruby_event_store", ">= 3.2.0"
-  spec.add_dependency "ruby_event_store-active_record", ">= 3.2.0"
+  spec.add_dependency "ruby_event_store", ">= 3.4.0", "< 4"
+  spec.add_dependency "ruby_event_store-active_record", ">= 3.4.0", "< 4"
   spec.add_dependency "activerecord", ">= 7.2"
 end

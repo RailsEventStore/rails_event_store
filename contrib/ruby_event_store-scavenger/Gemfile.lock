@@ -16,8 +16,8 @@ PATH
   specs:
     ruby_event_store-scavenger (0.1.0)
       activerecord (>= 7.2)
-      ruby_event_store (>= 3.2.0)
-      ruby_event_store-active_record (>= 3.2.0)
+      ruby_event_store (>= 3.4.0, < 4)
+      ruby_event_store-active_record (>= 3.4.0, < 4)
 
 GEM
   remote: https://rubygems.org/
