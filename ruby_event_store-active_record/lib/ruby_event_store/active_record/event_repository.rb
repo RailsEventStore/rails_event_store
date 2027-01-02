@@ -126,6 +126,14 @@ module RubyEventStore
         row ? StreamMetadata.new(**StreamMetadata.members.to_h { |name| [name, row[name]] }) : StreamMetadata.none
       end
 
+      def tombstoned_streams
+        metadata_klass.where.not(tombstoned_at: nil).pluck(:stream)
+      end
+
+      def transaction_open?
+        event_klass.connection.transaction_open?
+      end
+
       def append_stream_metadata(record, stream, expected_version)
         start_transaction do
           highest_position, highest_id =

@@ -34,6 +34,7 @@ module RubyEventStore
     NATIVE_TIER = %i[
       supports_native_truncation?
       last_stream_version_and_tombstone
+      tombstoned_streams
       append_stream_metadata
       mark_truncated
       unmark_truncated
@@ -167,8 +168,20 @@ module RubyEventStore
     def writable_version(stream, expected_version)
       return expected_version if stream.global? || stream.name.start_with?(OWN_STREAM_PREFIX)
       return auto_version(stream) if native && expected_version.auto?
-      raise StreamTombstoned if registry.tombstoned?(stream)
+      raise StreamTombstoned if tombstoned_for_write?(stream)
       expected_version
+    end
+
+    def tombstoned_for_write?(stream)
+      if !native || transaction_open?
+        stream_metadata(stream).tombstoned?
+      else
+        registry.tombstoned?(stream)
+      end
+    end
+
+    def transaction_open?
+      repository.respond_to?(:transaction_open?) && repository.transaction_open?
     end
 
     def auto_version(stream)

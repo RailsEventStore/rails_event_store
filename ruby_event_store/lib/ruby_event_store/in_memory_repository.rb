@@ -165,6 +165,10 @@ module RubyEventStore
       @stream_metadata.fetch(stream.name, StreamMetadata.none)
     end
 
+    def tombstoned_streams
+      @stream_metadata.select { |_, metadata| metadata.tombstoned? }.keys
+    end
+
     def append_stream_metadata(record, stream, expected_version)
       serialized_record = record.serialize(serializer)
       meta_stream = StreamMetadata.meta_stream(stream)

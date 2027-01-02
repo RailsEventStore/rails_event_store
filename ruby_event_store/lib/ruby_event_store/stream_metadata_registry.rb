@@ -6,14 +6,11 @@ module RubyEventStore
   # In-process set of tombstoned streams. Used by StreamMetadataAwareRepository to refuse appends
   # whose expected version gives no read of the stream to take the tombstone flag from.
   #
-  # It learns of tombstones written by this process at once, and of those written by other
-  # processes on the first lookup after ttl seconds: then it reads, from the global stream, the
-  # StreamTombstoned events written since the last one it saw. A tombstone is never undone,
-  # so the set only grows.
+  # Used for native writes outside a transaction. Refresh rebuilds the set from the
+  # repository's materialised tombstoned stream names. A tombstone in this process marks
+  # the cache stale so the next lookup reloads. Lookups inside an open transaction must
+  # not use this cache: the same connection can see an uncommitted tombstone.
   class StreamMetadataRegistry
-    BATCH_SIZE = 1_000
-    private_constant :BATCH_SIZE
-
     def initialize(repository, ttl: 5, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
       @repository = repository
       @ttl = ttl
@@ -29,8 +26,8 @@ module RubyEventStore
       end
     end
 
-    def tombstone(stream)
-      mutex.synchronize { tombstoned.add(stream.name) }
+    def tombstone(_stream)
+      mutex.synchronize { @refreshed_at = nil }
     end
 
     private
@@ -43,19 +40,8 @@ module RubyEventStore
 
     def refresh
       started_at = clock.call
-      repository
-        .read(tombstones_since(@last_event_id))
-        .each do |records|
-          records.each { |record| tombstoned.add(record.data.fetch("stream")) }
-          @last_event_id = records.last.event_id
-        end
+      tombstoned.replace(Set.new(repository.tombstoned_streams))
       @refreshed_at = started_at
-    end
-
-    def tombstones_since(event_id)
-      specification = Specification.new(nil).of_type(StreamMetadataEvents::StreamTombstoned).in_batches(BATCH_SIZE)
-      specification = specification.from(event_id) if event_id
-      specification.result
     end
   end
 end

@@ -31,6 +31,9 @@
 #   stream_metadata(stream) => StreamMetadata
 #     The materialised metadata of the stream; StreamMetadata.none when it has none.
 #
+#   tombstoned_streams => Array<String>
+#     Names of streams whose materialised metadata has tombstoned_at set.
+#
 #   append_stream_metadata(record, stream, expected_version) => self
 #     record is one of StreamMetadataEvents (event_type is the class name, data as
 #     documented there). In one transaction:
@@ -141,6 +144,12 @@ module RubyEventStore
 
       specify "has no metadata for a new stream" do
         expect(repository.stream_metadata(stream)).to eq(StreamMetadata.none)
+      end
+
+      specify "lists no tombstoned streams when none is tombstoned" do
+        write(repository, StreamMetadataEvents::StreamMetadataChanged, stream, max_count: 1, max_age: nil)
+
+        expect(repository.tombstoned_streams).to eq([])
       end
 
       specify "returns no last position and no tombstone for a new stream" do
@@ -394,6 +403,7 @@ module RubyEventStore
         record = write(repository, StreamMetadataEvents::StreamTombstoned, stream, ExpectedVersion.new(1))
 
         expect(repository.stream_metadata(stream)).to eq(StreamMetadata.none.with(tombstoned_at: record.timestamp))
+        expect(repository.tombstoned_streams).to eq([stream.name])
         expect(repository.last_stream_version_and_tombstone(stream)).to eq([2, true])
         expect(read_ids(repository, stream)).to eq(event_ids)
         expect(read_ids(repository, StreamMetadata.meta_stream(stream))).to eq([record.event_id])

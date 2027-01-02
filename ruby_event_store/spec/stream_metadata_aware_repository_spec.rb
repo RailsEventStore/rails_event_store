@@ -578,7 +578,7 @@ module RubyEventStore
               inner,
               registry: StreamMetadataRegistry.new(inner, ttl: 5, clock: -> { now }),
             )
-          append(repository, fallback_stream, initial_count, expected_version)
+          append(repository, fallback_stream, initial_count, ExpectedVersion.auto) if initial_count.positive?
           other_process.tombstone_stream(fallback_stream, expected_version: ExpectedVersion.any)
 
           now = 4
@@ -602,6 +602,7 @@ module RubyEventStore
       %i[
         supports_native_truncation?
         last_stream_version_and_tombstone
+        tombstoned_streams
         append_stream_metadata
         mark_truncated
         unmark_truncated
@@ -647,12 +648,23 @@ module RubyEventStore
     def tombstone(repository, stream_name)
       record =
         SRecord.new(event_type: StreamMetadataEvents::StreamTombstoned.name, data: { "stream" => stream_name })
-      repository.append_to_stream([record], Stream.new("$$#{stream_name}"), ExpectedVersion.any)
+      repository.append_stream_metadata(record, Stream.new(stream_name), ExpectedVersion.any)
     end
 
     specify "reads tombstones on first lookup" do
       tombstone(repository, "a")
-      repository.append_to_stream([SRecord.new(data: { "stream" => "b" })], Stream.new("$$b"), ExpectedVersion.any)
+      repository.append_stream_metadata(
+        SRecord.new(
+          event_type: StreamMetadataEvents::StreamMetadataChanged.name,
+          data: {
+            "stream" => "b",
+            "max_count" => 1,
+            "max_age" => nil,
+          },
+        ),
+        Stream.new("b"),
+        ExpectedVersion.any,
+      )
 
       expect(registry.tombstoned?(Stream.new("a"))).to be(true)
       expect(registry.tombstoned?(Stream.new("b"))).to be(false)
@@ -678,10 +690,10 @@ module RubyEventStore
 
     specify "reads once for concurrent lookups" do
       reads = 0
-      allow(repository).to receive(:read).and_wrap_original do |original, specification|
+      allow(repository).to receive(:tombstoned_streams).and_wrap_original do |original|
         reads += 1
         sleep 0.05
-        original.call(specification)
+        original.call
       end
 
       Array.new(2) { Thread.new { registry.tombstoned?(Stream.new("a")) } }.each(&:join)
@@ -689,13 +701,13 @@ module RubyEventStore
       expect(reads).to eq(1)
     end
 
-    specify "adds a tombstone only after a read in progress" do
+    specify "invalidates only after a read in progress" do
       events = Queue.new
-      allow(repository).to receive(:read).and_wrap_original do |original, specification|
+      allow(repository).to receive(:tombstoned_streams).and_wrap_original do |original|
         events << :read_started
         sleep 0.05
         events << :read_finished
-        original.call(specification)
+        original.call
       end
       reader = Thread.new { registry.tombstoned?(Stream.new("a")) }
       sleep 0.01 until events.size.positive?
@@ -719,30 +731,18 @@ module RubyEventStore
       expect(registry.tombstoned?(Stream.new("a"))).to be(true)
     end
 
-    specify "rereads only what is new" do
+    specify "rebuilds the set from materialised tombstones" do
       tombstone(repository, "a")
       registry.tombstoned?(Stream.new("a"))
       tombstone(repository, "b")
       now[0] = 5
 
-      expect(repository).to receive(:read).and_wrap_original do |original, specification|
-        expect(specification.start).not_to be_nil
-        original.call(specification)
-      end
+      expect(repository).to receive(:tombstoned_streams).and_call_original
       expect(registry.tombstoned?(Stream.new("b"))).to be(true)
       expect(registry.tombstoned?(Stream.new("a"))).to be(true)
     end
 
-    specify "reads in batches" do
-      expect(repository).to receive(:read).and_wrap_original do |original, specification|
-        expect(specification).to have_attributes(batched?: true, batch_size: 1_000)
-        original.call(specification)
-      end
-
-      registry.tombstoned?(Stream.new("a"))
-    end
-
-    specify "reads every batch" do
+    specify "reads every tombstoned stream" do
       1_001.times { |index| tombstone(repository, "s#{index}") }
 
       expect(registry.tombstoned?(Stream.new("s0"))).to be(true)
@@ -751,6 +751,7 @@ module RubyEventStore
 
     specify "learns of a tombstone at once" do
       registry.tombstoned?(Stream.new("a"))
+      tombstone(repository, "a")
 
       registry.tombstone(Stream.new("a"))
 
@@ -758,9 +759,9 @@ module RubyEventStore
     end
 
     specify "reads again after a failed read" do
-      allow(repository).to receive(:read).and_raise(RuntimeError)
+      allow(repository).to receive(:tombstoned_streams).and_raise(RuntimeError)
       expect { registry.tombstoned?(Stream.new("a")) }.to raise_error(RuntimeError)
-      allow(repository).to receive(:read).and_call_original
+      allow(repository).to receive(:tombstoned_streams).and_call_original
       tombstone(repository, "a")
 
       expect(registry.tombstoned?(Stream.new("a"))).to be(true)
