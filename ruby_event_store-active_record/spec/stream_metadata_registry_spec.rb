@@ -103,6 +103,25 @@ module RubyEventStore
         expect { observer.append(event, stream_name: "some", expected_version: :any) }.not_to raise_error
         expect(observer.read.stream("some").count).to eq(2)
       end
+
+      specify "allows append immediately after rolling back a tombstone observed in the same transaction" do
+        client =
+          Client.new(
+            repository:
+              StreamMetadataAwareRepository.new(inner, registry: StreamMetadataRegistry.new(inner, ttl: 5)),
+          )
+        client.append(event, stream_name: "some")
+
+        ::ActiveRecord::Base.transaction do
+          client.tombstone_stream("some")
+          expect { client.append(event, stream_name: "some", expected_version: :any) }.to raise_error(StreamTombstoned)
+          raise ::ActiveRecord::Rollback
+        end
+
+        expect(client.stream_metadata("some")).not_to be_tombstoned
+        expect { client.append(event, stream_name: "some", expected_version: :any) }.not_to raise_error
+        expect(client.read.stream("some").count).to eq(2)
+      end
     end
   end
 end
