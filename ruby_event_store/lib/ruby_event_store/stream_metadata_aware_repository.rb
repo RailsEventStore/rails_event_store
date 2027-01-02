@@ -34,6 +34,8 @@ module RubyEventStore
     NATIVE_TIER = %i[
       supports_native_truncation?
       last_stream_version_and_tombstone
+      append_to_stream_unless_tombstoned
+      link_to_stream_unless_tombstoned
       append_stream_metadata
       mark_truncated
       unmark_truncated
@@ -56,13 +58,11 @@ module RubyEventStore
 
     def initialize(
       repository,
-      registry: StreamMetadataRegistry.new(repository),
       batch_size: 1_000,
       clock: -> { Time.now.utc.round(TIMESTAMP_PRECISION) },
       publish_metadata_events: false
     )
       @repository = repository
-      @registry = registry
       @batch_size = batch_size
       @clock = clock
       @publish_metadata_events = publish_metadata_events
@@ -71,12 +71,26 @@ module RubyEventStore
 
     def append_to_stream(records, stream, expected_version)
       ensure_not_reserved(stream)
-      repository.append_to_stream(records, stream, writable_version(stream, expected_version))
+      return repository.append_to_stream(records, stream, expected_version) if unmanaged_stream?(stream)
+      if native
+        return repository.append_to_stream(records, stream, auto_version(stream)) if expected_version.auto?
+        repository.append_to_stream_unless_tombstoned(records, stream, expected_version)
+      else
+        raise StreamTombstoned if stream_metadata(stream).tombstoned?
+        repository.append_to_stream(records, stream, expected_version)
+      end
     end
 
     def link_to_stream(event_ids, stream, expected_version)
       ensure_not_reserved(stream)
-      repository.link_to_stream(event_ids, stream, writable_version(stream, expected_version))
+      return repository.link_to_stream(event_ids, stream, expected_version) if unmanaged_stream?(stream)
+      if native
+        return repository.link_to_stream(event_ids, stream, auto_version(stream)) if expected_version.auto?
+        repository.link_to_stream_unless_tombstoned(event_ids, stream, expected_version)
+      else
+        raise StreamTombstoned if stream_metadata(stream).tombstoned?
+        repository.link_to_stream(event_ids, stream, expected_version)
+      end
     end
 
     # Deletes the stream's entries as the repository does. A tombstoned stream is refused, as
@@ -144,7 +158,6 @@ module RubyEventStore
     def tombstone_stream(stream, expected_version:, metadata: EMPTY_HASH, &published)
       raise StreamTombstoned if stream_metadata(stream).tombstoned?
       record = write(StreamMetadataEvents::StreamTombstoned, stream, expected_version, metadata)
-      registry.tombstone(stream)
       publish(record, &published)
     end
 
@@ -162,13 +175,10 @@ module RubyEventStore
 
     private
 
-    attr_reader :repository, :registry, :batch_size, :clock, :native, :publish_metadata_events
+    attr_reader :repository, :batch_size, :clock, :native, :publish_metadata_events
 
-    def writable_version(stream, expected_version)
-      return expected_version if stream.global? || stream.name.start_with?(OWN_STREAM_PREFIX)
-      return auto_version(stream) if native && expected_version.auto?
-      raise StreamTombstoned if registry.tombstoned?(stream)
-      expected_version
+    def unmanaged_stream?(stream)
+      stream.global? || stream.name.start_with?(OWN_STREAM_PREFIX)
     end
 
     def auto_version(stream)

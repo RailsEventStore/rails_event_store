@@ -126,6 +126,18 @@ module RubyEventStore
         row ? StreamMetadata.new(**StreamMetadata.members.to_h { |name| [name, row[name]] }) : StreamMetadata.none
       end
 
+      def append_to_stream_unless_tombstoned(records, stream, expected_version)
+        return if records.empty?
+
+        append_to_stream_(records, stream, expected_version, check_tombstone: true)
+      end
+
+      def link_to_stream_unless_tombstoned(event_ids, stream, expected_version)
+        return if event_ids.empty?
+
+        link_to_stream_(event_ids, stream, expected_version, check_tombstone: true)
+      end
+
       def append_stream_metadata(record, stream, expected_version)
         start_transaction do
           highest_position, highest_id =
@@ -168,7 +180,10 @@ module RubyEventStore
 
       private
 
-      def add_to_stream(event_ids, stream, expected_version)
+      STREAM_INSERT_BATCH_SIZE = 500
+      private_constant :STREAM_INSERT_BATCH_SIZE
+
+      def add_to_stream(event_ids, stream, expected_version, check_tombstone: false)
         last_stream_version = ->(stream_) do
           stream_klass.where(stream: stream_.name).order("position DESC").first.try(:position)
         end
@@ -176,20 +191,78 @@ module RubyEventStore
 
         start_transaction do
           yield if block_given?
-          in_stream =
-            event_ids.map.with_index do |event_id, index|
-              {
-                stream: stream.name,
-                position: compute_position(resolved_version, index),
-                event_id: event_id,
-                created_at: Time.now.utc,
-              }
+          unless stream.global?
+            in_stream =
+              event_ids.map.with_index do |event_id, index|
+                {
+                  stream: stream.name,
+                  position: compute_position(resolved_version, index),
+                  event_id: event_id,
+                  created_at: Time.now.utc,
+                }
+              end
+            if check_tombstone
+              insert_into_stream_unless_tombstoned(in_stream, stream, resolved_version)
+            else
+              stream_klass.insert_all!(in_stream)
             end
-          stream_klass.insert_all!(in_stream) unless stream.global?
+          end
         end
         self
       rescue ::ActiveRecord::RecordNotUnique => e
         raise_error(e)
+      end
+
+      def insert_into_stream_unless_tombstoned(in_stream, stream, resolved_version)
+        connection = stream_klass.connection
+        table = connection.quote_table_name(stream_klass.table_name)
+        metadata_table = connection.quote_table_name(metadata_klass.table_name)
+        columns = resolved_version.nil? ? %w[stream event_id created_at] : %w[stream position event_id created_at]
+        quoted_columns = columns.map { |col| connection.quote_column_name(col) }.join(", ")
+        entry_columns = columns.map { |col| "entries.#{connection.quote_column_name(col)}" }.join(", ")
+        quoted_stream = connection.quote(stream.name)
+        stream_col = connection.quote_column_name("stream")
+        tombstoned_col = connection.quote_column_name("tombstoned_at")
+        cast_types =
+          if postgres_adapter?(connection)
+            columns.to_h { |col| [col, stream_klass.columns_hash.fetch(col).sql_type] }
+          end
+
+        in_stream.each_slice(STREAM_INSERT_BATCH_SIZE) do |batch|
+          rows_sql =
+            batch
+              .each_with_index
+              .map do |row, index|
+                select_list =
+                  columns
+                    .map do |col|
+                      quoted = connection.quote(row.fetch(col.to_sym))
+                      expr = cast_types && index.zero? ? "CAST(#{quoted} AS #{cast_types.fetch(col)})" : quoted
+                      index.zero? ? "#{expr} AS #{connection.quote_column_name(col)}" : expr
+                    end
+                    .join(", ")
+                "SELECT #{select_list}"
+              end
+              .join(" UNION ALL ")
+
+          sql = <<~SQL
+            INSERT INTO #{table} (#{quoted_columns})
+            SELECT #{entry_columns}
+            FROM (#{rows_sql}) AS entries
+            WHERE NOT EXISTS (
+              SELECT 1 FROM #{metadata_table}
+              WHERE #{stream_col} = #{quoted_stream}
+                AND #{tombstoned_col} IS NOT NULL
+            )
+          SQL
+
+          inserted = connection.update(sql, "SQL")
+          raise StreamTombstoned if inserted.zero?
+        end
+      end
+
+      def postgres_adapter?(connection)
+        connection.adapter_name.match?(/postgres|postgis/i)
       end
 
       METADATA_COLUMNS = %i[max_count max_age truncate_before truncated_upto_id soft_deleted_at tombstoned_at].freeze
@@ -302,19 +375,21 @@ module RubyEventStore
         event_klass.transaction(requires_new: true, &block)
       end
 
-      def link_to_stream_(event_ids, stream, expected_version)
+      def link_to_stream_(event_ids, stream, expected_version, check_tombstone: false)
         (event_ids - event_klass.where(event_id: event_ids).pluck(:event_id)).each { |id| raise EventNotFound.new(id) }
-        add_to_stream(event_ids, stream, expected_version)
+        add_to_stream(event_ids, stream, expected_version, check_tombstone: check_tombstone)
       end
 
-      def append_to_stream_(records, stream, expected_version)
+      def append_to_stream_(records, stream, expected_version, check_tombstone: false)
         hashes = []
         event_ids = []
         records.each do |record|
           hashes << insert_hash(record, record.serialize(@serializer))
           event_ids << record.event_id
         end
-        add_to_stream(event_ids, stream, expected_version) { event_klass.insert_all!(hashes) }
+        add_to_stream(event_ids, stream, expected_version, check_tombstone: check_tombstone) do
+          event_klass.insert_all!(hashes)
+        end
       end
 
       def model_klasses

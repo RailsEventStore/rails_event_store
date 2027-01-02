@@ -31,6 +31,15 @@
 #   stream_metadata(stream) => StreamMetadata
 #     The materialised metadata of the stream; StreamMetadata.none when it has none.
 #
+#   append_to_stream_unless_tombstoned(records, stream, expected_version) => self
+#     Like append_to_stream, but atomically refuses to write with StreamTombstoned
+#     (rolling back any stored events) when stream's materialised metadata has
+#     tombstoned_at set.
+#
+#   link_to_stream_unless_tombstoned(event_ids, stream, expected_version) => self
+#     Like link_to_stream, but atomically refuses to link with StreamTombstoned
+#     when stream's materialised metadata has tombstoned_at set.
+#
 #   append_stream_metadata(record, stream, expected_version) => self
 #     record is one of StreamMetadataEvents (event_type is the class name, data as
 #     documented there). In one transaction:
@@ -141,6 +150,16 @@ module RubyEventStore
 
       specify "has no metadata for a new stream" do
         expect(repository.stream_metadata(stream)).to eq(StreamMetadata.none)
+      end
+
+      specify "appends and links via *_unless_tombstoned on a live stream" do
+        records = Array.new(2) { SRecord.new }
+        repository.append_to_stream_unless_tombstoned(records, stream, ExpectedVersion.none)
+        repository.append_to_stream_unless_tombstoned([SRecord.new], stream, ExpectedVersion.new(1))
+        repository.link_to_stream_unless_tombstoned(records.map(&:event_id), other_stream, ExpectedVersion.any)
+
+        expect(read_ids(repository, stream).size).to eq(3)
+        expect(read_ids(repository, other_stream)).to eq(records.map(&:event_id))
       end
 
       specify "returns no last position and no tombstone for a new stream" do
@@ -395,6 +414,14 @@ module RubyEventStore
 
         expect(repository.stream_metadata(stream)).to eq(StreamMetadata.none.with(tombstoned_at: record.timestamp))
         expect(repository.last_stream_version_and_tombstone(stream)).to eq([2, true])
+        refused = SRecord.new
+        expect do
+          repository.append_to_stream_unless_tombstoned([refused], stream, ExpectedVersion.any)
+        end.to raise_error(StreamTombstoned)
+        expect(repository.has_event?(refused.event_id)).to be(false)
+        expect do
+          repository.link_to_stream_unless_tombstoned([event_ids.first], stream, ExpectedVersion.any)
+        end.to raise_error(StreamTombstoned)
         expect(read_ids(repository, stream)).to eq(event_ids)
         expect(read_ids(repository, StreamMetadata.meta_stream(stream))).to eq([record.event_id])
         expect(repository.streams_of(record.event_id)).to eq([StreamMetadata.meta_stream(stream)])
