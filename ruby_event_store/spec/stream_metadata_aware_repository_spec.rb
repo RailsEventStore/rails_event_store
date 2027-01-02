@@ -563,6 +563,28 @@ module RubyEventStore
           StreamTombstoned,
         )
       end
+
+      specify "refuses :auto, Integer and :none appends as soon as another client tombstones" do
+        now = 0
+        other_process = StreamMetadataAwareRepository.new(inner)
+
+        [
+          [Stream.new("fallback-auto"), ExpectedVersion.auto, 1],
+          [Stream.new("fallback-integer"), ExpectedVersion.new(0), 1],
+          [Stream.new("fallback-none"), ExpectedVersion.none, 0],
+        ].each do |fallback_stream, expected_version, initial_count|
+          repository =
+            StreamMetadataAwareRepository.new(
+              inner,
+              registry: StreamMetadataRegistry.new(inner, ttl: 5, clock: -> { now }),
+            )
+          append(repository, fallback_stream, initial_count, expected_version)
+          other_process.tombstone_stream(fallback_stream, expected_version: ExpectedVersion.any)
+
+          now = 4
+          expect { append(repository, fallback_stream, 1, expected_version) }.to raise_error(StreamTombstoned)
+        end
+      end
     end
 
     specify "passes other methods to the repository" do
