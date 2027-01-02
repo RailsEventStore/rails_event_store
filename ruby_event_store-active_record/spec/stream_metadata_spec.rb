@@ -464,12 +464,6 @@ module RubyEventStore
           expect(repository.delete_stream(stream)).to eq(2)
         end
 
-        specify "deletes the stream in a transaction" do
-          append(1)
-
-          expect { repository.delete_stream(stream) }.to match_query(/\ABEGIN/i)
-        end
-
         specify "leaves no metadata row after deleting a stream without metadata" do
           append(1)
           repository.delete_stream(stream)
@@ -477,14 +471,14 @@ module RubyEventStore
           expect(repository.send(:metadata_klass).where(stream: stream.name)).to be_empty
         end
 
-        specify "discards an empty metadata row of the deleted stream only" do
+        specify "leaves an empty metadata row in place when deleting the stream" do
           other = Stream.new("other")
           metadata = repository.send(:metadata_klass)
           metadata.insert_all!([{ stream: stream.name }, { stream: other.name }])
 
           repository.delete_stream(stream)
 
-          expect(metadata.where(stream: stream.name)).to be_empty
+          expect(metadata.where(stream: stream.name)).not_to be_empty
           expect(metadata.where(stream: other.name)).not_to be_empty
         end
 

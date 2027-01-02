@@ -55,13 +55,11 @@ module RubyEventStore
           return stream_klass.where(stream: stream.name).delete_all
         end
 
-        start_transaction do
-          row = lock_metadata_row(stream)
-          raise StreamTombstoned if row.tombstoned_at
-          deleted = stream_klass.where(stream: stream.name).delete_all
-          discard_empty_metadata_row(stream)
-          deleted
-        end
+        tombstoned = metadata_klass.where(stream: stream.name).where.not(tombstoned_at: nil)
+        deleted = stream_klass.where(stream: stream.name).where(tombstoned.arel.exists.not).delete_all
+        raise StreamTombstoned if deleted.zero? && tombstoned.exists?
+
+        deleted
       end
 
       def has_event?(event_id)

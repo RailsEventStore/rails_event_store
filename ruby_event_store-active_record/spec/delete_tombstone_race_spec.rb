@@ -137,6 +137,57 @@ module RubyEventStore
         expect(second_repository.last_stream_version_and_tombstone(stream)).to eq([2, true])
         expect(first_error).to be_a(StreamTombstoned)
       end
+
+      specify "delete_stream during an uncommitted tombstone keeps one sentinel" do
+        skip "needs concurrent connections" unless helper.supports_concurrent_auto?
+        setup = mk_repository
+        events = append(setup, 2)
+        tombstone_repository = mk_repository
+        tombstone_client = StreamMetadataAwareRepository.new(tombstone_repository)
+        delete_repository = mk_repository
+
+        reached = Queue.new
+        resume = Queue.new
+        allow(tombstone_repository).to receive(:materialise_metadata).and_wrap_original do |original, *arguments|
+          result = original.call(*arguments)
+          reached << true
+          resume.pop
+          result
+        end
+
+        tombstone_error = nil
+        tombstoner =
+          in_thread do
+            tombstone_client.tombstone_stream(stream, expected_version: ExpectedVersion.any)
+          rescue => error
+            tombstone_error = error
+          end
+        raise "tombstone did not link the sentinel" unless reached.pop(timeout: 5)
+
+        delete_error = nil
+        delete_finished = Queue.new
+        deleter =
+          in_thread do
+            delete_repository.delete_stream(stream)
+          rescue => error
+            delete_error = error
+          ensure
+            delete_finished << true
+          end
+
+        waited = delete_finished.pop(timeout: 1).nil?
+        resume << true
+        raise "tombstone hung" unless tombstoner.join(5)
+        raise "delete hung" unless deleter.join(5)
+
+        metadata = tombstone_repository.stream_metadata(stream)
+        expect(tombstone_error).to be_nil
+        expect(metadata).to be_tombstoned
+        expect(tombstone_events).to eq(1)
+        expect(links.count { |(_, _, truncated_at)| truncated_at }).to eq(1)
+        expect(tombstone_repository.last_stream_version_and_tombstone(stream).last).to eq(true)
+        expect(read(tombstone_repository) == events || read(tombstone_repository).empty?).to eq(true)
+      end
     end
   end
 end

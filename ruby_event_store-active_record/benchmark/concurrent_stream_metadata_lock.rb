@@ -33,6 +33,7 @@ require File.join(ROOT, "ruby_event_store-active_record/lib/ruby_event_store/act
 require File.join(ROOT, "support/helpers/migrator")
 
 LEVELS = ENV.fetch("LEVELS", "1,4,16,32").split(",").map { |level| Integer(level) }
+SCENARIOS = ENV.fetch("SCENARIOS", "concurrent_delete_plain,concurrent_metadata_new_streams,same_stream_contention,background,scavenged_with_admin").split(",")
 OPS = Integer(ENV.fetch("OPS_PER_THREAD", "20"))
 BACKGROUND_SECONDS = Float(ENV.fetch("BACKGROUND_SECONDS", "3"))
 POOL = (LEVELS.max * 2) + 8
@@ -222,6 +223,7 @@ puts JSON.generate(
 $stdout.flush
 
 LEVELS.each do |level|
+  next unless SCENARIOS.include?("concurrent_delete_plain")
   Bench.reset_schema
   names = Array.new(level * OPS) { |index| "del-#{level}-#{index}" }
   repo = Bench.repository
@@ -240,6 +242,7 @@ LEVELS.each do |level|
 end
 
 LEVELS.each do |level|
+  next unless SCENARIOS.include?("concurrent_metadata_new_streams")
   Bench.reset_schema
   ActiveRecord::Base.connection_pool.disconnect!
   latencies, elapsed, errors =
@@ -277,6 +280,7 @@ LEVELS.each do |level|
 end
 
 LEVELS.each do |level|
+  next unless SCENARIOS.include?("same_stream_contention")
   Bench.reset_schema
   stream = Bench.stream("same-#{level}")
   repo = Bench.repository
@@ -327,6 +331,7 @@ LEVELS.each do |level|
 end
 
 LEVELS.each do |level|
+  next unless SCENARIOS.include?("background")
   %w[background_only background_with_admin].each do |mode|
     Bench.reset_schema
     repo = Bench.repository
@@ -415,6 +420,7 @@ LEVELS.each do |level|
 end
 
 LEVELS.each do |level|
+  next unless SCENARIOS.include?("scavenged_with_admin")
   Bench.reset_schema
   repo = Bench.repository
   streams = Array.new(level) { |index| Bench.stream("sweep-#{level}-#{index}") }
