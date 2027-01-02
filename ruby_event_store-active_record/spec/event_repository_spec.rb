@@ -27,6 +27,13 @@ module RubyEventStore
 
       around { |example| helper.run_lifecycle { example.run } }
 
+      specify "delete_stream returns the number of unlinked entries" do
+        target = Stream.new("stream")
+        repository.append_to_stream([SRecord.new, SRecord.new], target, ExpectedVersion.none)
+
+        expect(repository.delete_stream(target)).to eq(2)
+      end
+
       specify "nested transaction - events still not persisted if append failed" do
         repository.append_to_stream(
           [event = SRecord.new(event_id: SecureRandom.uuid)],

@@ -291,6 +291,62 @@ module RubyEventStore
           expect(links).to be_empty
         end
 
+        specify "writes metadata in a transaction" do
+          expect { write_metadata(meta(:StreamSoftDeleted)) }.to match_query(/\ABEGIN/i)
+        end
+
+        specify "rolls back the metadata write when it fails after the lock" do
+          allow(repository).to receive(:discard_empty_metadata_row).and_raise("boom")
+
+          expect { write_metadata(meta(:StreamSoftDeleted)) }.to raise_error("boom")
+          expect(read(specification.stream(meta_stream.name))).to be_empty
+          expect(repository.stream_metadata(stream)).to eq(StreamMetadata.none)
+        end
+
+        specify "locks the metadata row" do
+          expect(repository.send(:metadata_klass)).to receive(:lock).at_least(:once).and_call_original
+
+          write_metadata(meta(:StreamSoftDeleted))
+        end
+
+        specify "inserts the metadata row in a savepoint" do
+          expect { write_metadata(meta(:StreamSoftDeleted)) }.to match_query(/\ASAVEPOINT/i, 2)
+        end
+
+        specify "does not insert the metadata row again when it already exists" do
+          write_metadata(meta(:StreamMetadataChanged, max_count: 1, max_age: nil))
+
+          expect { write_metadata(meta(:StreamSoftDeleted)) }.not_to match_query(
+            /INSERT INTO .*event_store_streams_metadata/i,
+          )
+        end
+
+        specify "continues when another writer inserted the metadata row" do
+          metadata = repository.send(:metadata_klass)
+          metadata.insert_all!([{ stream: stream.name }])
+          locks = 0
+          allow(metadata).to receive(:lock).and_wrap_original do |original|
+            locks += 1
+            relation = original.call
+            relation.define_singleton_method(:find_by) { |*| nil } if locks.eql?(1)
+            relation
+          end
+          allow(metadata).to receive(:insert_all!).and_raise(::ActiveRecord::RecordNotUnique)
+
+          write_metadata(meta(:StreamSoftDeleted))
+
+          expect(repository.stream_metadata(stream)).to be_soft_deleted
+        end
+
+        specify "does not treat another stream's metadata row as this stream's" do
+          other = Stream.new("other")
+          write_metadata(meta(:StreamMetadataChanged, other, max_count: 1, max_age: nil), other)
+          allow(repository.send(:metadata_klass)).to receive(:insert_all!).and_raise(::ActiveRecord::RecordNotUnique)
+
+          expect { write_metadata(meta(:StreamTombstoned)) }.to raise_error(WrongExpectedEventVersion)
+          expect(read(specification.stream(meta_stream.name))).to be_empty
+        end
+
         specify "same record twice" do
           write_metadata(record = meta(:StreamSoftDeleted))
 
@@ -400,6 +456,36 @@ module RubyEventStore
 
           expect(mark_all).to eq(0)
           expect(read).to eq(later)
+        end
+
+        specify "returns the number of unlinked entries" do
+          append(2)
+
+          expect(repository.delete_stream(stream)).to eq(2)
+        end
+
+        specify "deletes the stream in a transaction" do
+          append(1)
+
+          expect { repository.delete_stream(stream) }.to match_query(/\ABEGIN/i)
+        end
+
+        specify "leaves no metadata row after deleting a stream without metadata" do
+          append(1)
+          repository.delete_stream(stream)
+
+          expect(repository.send(:metadata_klass).where(stream: stream.name)).to be_empty
+        end
+
+        specify "discards an empty metadata row of the deleted stream only" do
+          other = Stream.new("other")
+          metadata = repository.send(:metadata_klass)
+          metadata.insert_all!([{ stream: stream.name }, { stream: other.name }])
+
+          repository.delete_stream(stream)
+
+          expect(metadata.where(stream: stream.name)).to be_empty
+          expect(metadata.where(stream: other.name)).not_to be_empty
         end
 
         specify "hides no entries without position" do

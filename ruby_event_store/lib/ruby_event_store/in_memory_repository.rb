@@ -81,8 +81,11 @@ module RubyEventStore
     end
 
     def delete_stream(stream)
-      @truncation_boundaries.delete(stream.name)
-      streams.delete(stream.name)
+      mutex.synchronize do
+        raise StreamTombstoned if @stream_metadata[stream.name]&.tombstoned?
+        @truncation_boundaries.delete(stream.name)
+        streams.delete(stream.name)
+      end
     end
 
     def has_event?(event_id)
@@ -170,6 +173,10 @@ module RubyEventStore
       meta_stream = StreamMetadata.meta_stream(stream)
 
       mutex.synchronize do
+        if record.event_type.eql?(StreamMetadataEvents::StreamTombstoned.name) && @stream_metadata[stream.name]&.tombstoned?
+          raise StreamTombstoned
+        end
+
         ensure_expected_version(expected_version.resolve_for(stream, method(:last_stream_version)), stream)
         raise EventDuplicatedInStream if has_event?(record.event_id)
 
