@@ -50,34 +50,11 @@ module RubyEventStore
     end
 
     def append_to_stream(records, stream, expected_version)
-      serialized_records = records.map { |record| record.serialize(serializer) }
-
-      with_synchronize(expected_version, stream) do |resolved_version|
-        ensure_supported_any_usage(resolved_version, stream)
-        ensure_expected_version(resolved_version, stream)
-
-        serialized_records.each_with_index do |serialized_record, index|
-          raise EventDuplicatedInStream if has_event?(serialized_record.event_id)
-          storage[serialized_record.event_id] = serialized_record
-          add_to_stream(stream, serialized_record, resolved_version, index)
-        end
-      end
-      self
+      append_to_stream_(records, stream, expected_version)
     end
 
     def link_to_stream(event_ids, stream, expected_version)
-      serialized_records = event_ids.map { |id| read_event(id) }
-
-      with_synchronize(expected_version, stream) do |resolved_version|
-        ensure_supported_any_usage(resolved_version, stream)
-        ensure_expected_version(resolved_version, stream)
-
-        serialized_records.each_with_index do |serialized_record, index|
-          raise EventDuplicatedInStream if has_event_in_stream?(serialized_record.event_id, stream.name)
-          add_to_stream(stream, serialized_record, resolved_version, index)
-        end
-      end
-      self
+      link_to_stream_(event_ids, stream, expected_version)
     end
 
     def delete_stream(stream)
@@ -165,8 +142,12 @@ module RubyEventStore
       @stream_metadata.fetch(stream.name, StreamMetadata.none)
     end
 
-    def tombstoned_streams
-      @stream_metadata.select { |_, metadata| metadata.tombstoned? }.keys
+    def append_to_stream_unless_tombstoned(records, stream, expected_version)
+      append_to_stream_(records, stream, expected_version, check_tombstone: true)
+    end
+
+    def link_to_stream_unless_tombstoned(event_ids, stream, expected_version)
+      link_to_stream_(event_ids, stream, expected_version, check_tombstone: true)
     end
 
     def append_stream_metadata(record, stream, expected_version)
@@ -203,6 +184,39 @@ module RubyEventStore
     end
 
     private
+
+    def append_to_stream_(records, stream, expected_version, check_tombstone: false)
+      serialized_records = records.map { |record| record.serialize(serializer) }
+
+      with_synchronize(expected_version, stream) do |resolved_version|
+        raise StreamTombstoned if check_tombstone && stream_metadata(stream).tombstoned?
+        ensure_supported_any_usage(resolved_version, stream)
+        ensure_expected_version(resolved_version, stream)
+
+        serialized_records.each_with_index do |serialized_record, index|
+          raise EventDuplicatedInStream if has_event?(serialized_record.event_id)
+          storage[serialized_record.event_id] = serialized_record
+          add_to_stream(stream, serialized_record, resolved_version, index)
+        end
+      end
+      self
+    end
+
+    def link_to_stream_(event_ids, stream, expected_version, check_tombstone: false)
+      serialized_records = event_ids.map { |id| read_event(id) }
+
+      with_synchronize(expected_version, stream) do |resolved_version|
+        raise StreamTombstoned if check_tombstone && stream_metadata(stream).tombstoned?
+        ensure_supported_any_usage(resolved_version, stream)
+        ensure_expected_version(resolved_version, stream)
+
+        serialized_records.each_with_index do |serialized_record, index|
+          raise EventDuplicatedInStream if has_event_in_stream?(serialized_record.event_id, stream.name)
+          add_to_stream(stream, serialized_record, resolved_version, index)
+        end
+      end
+      self
+    end
 
     def apply_stream_metadata(record, stream)
       data = record.data

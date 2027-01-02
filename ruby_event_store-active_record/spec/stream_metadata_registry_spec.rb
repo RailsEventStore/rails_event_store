@@ -5,7 +5,7 @@ require "ruby_event_store"
 
 module RubyEventStore
   module ActiveRecord
-    ::RSpec.describe StreamMetadataRegistry do
+    ::RSpec.describe StreamMetadataAwareRepository do
       helper = NativeTruncationSpecHelper.new
 
       mk_serializer = -> do
@@ -20,9 +20,8 @@ module RubyEventStore
       around { |example| helper.run_lifecycle { example.run } }
 
       let(:inner) { EventRepository.new(serializer: mk_serializer.call) }
-      let(:registry) { StreamMetadataRegistry.new(inner, ttl: 0) }
       let(:observer) do
-        Client.new(repository: StreamMetadataAwareRepository.new(inner, registry: registry))
+        Client.new(repository: StreamMetadataAwareRepository.new(inner))
       end
 
       def other_process_client
@@ -105,16 +104,14 @@ module RubyEventStore
       end
 
       specify "allows append immediately after rolling back a tombstone observed in the same transaction" do
-        client =
-          Client.new(
-            repository:
-              StreamMetadataAwareRepository.new(inner, registry: StreamMetadataRegistry.new(inner, ttl: 5)),
-          )
+        client = Client.new(repository: StreamMetadataAwareRepository.new(inner))
         client.append(event, stream_name: "some")
 
         ::ActiveRecord::Base.transaction do
           client.tombstone_stream("some")
-          expect { client.append(event, stream_name: "some", expected_version: :any) }.to raise_error(StreamTombstoned)
+          refused = event
+          expect { client.append(refused, stream_name: "some", expected_version: :any) }.to raise_error(StreamTombstoned)
+          expect(inner.has_event?(refused.event_id)).to be(false)
           raise ::ActiveRecord::Rollback
         end
 

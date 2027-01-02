@@ -72,29 +72,17 @@ module RubyEventStore
         repository.append_to_stream(records, stream, ExpectedVersion.auto)
       end
 
-      specify "do not ask the registry for :auto on a native repository" do
-        registry = instance_double(StreamMetadataRegistry)
-        repository = StreamMetadataAwareRepository.new(inner, registry: registry)
-
-        append(repository, stream, 1)
-      end
-
-      specify "pass other expected versions unchanged after asking the registry" do
-        registry = instance_double(StreamMetadataRegistry, tombstoned?: false)
-        repository = StreamMetadataAwareRepository.new(inner, registry: registry)
+      specify "delegate non-:auto expected versions to *_unless_tombstoned on a native repository" do
         records = [SRecord.new]
 
-        expect(inner).to receive(:append_to_stream).with(records, stream, ExpectedVersion.none)
-        expect(inner).to receive(:link_to_stream).with(["a"], stream, ExpectedVersion.any)
+        expect(inner).to receive(:append_to_stream_unless_tombstoned).with(records, stream, ExpectedVersion.none)
+        expect(inner).to receive(:link_to_stream_unless_tombstoned).with(["a"], stream, ExpectedVersion.any)
 
         repository.append_to_stream(records, stream, ExpectedVersion.none)
         repository.link_to_stream(["a"], stream, ExpectedVersion.any)
-        expect(registry).to have_received(:tombstoned?).with(stream).twice
       end
 
-      specify "pass streams starting with $ unchanged without asking the registry" do
-        registry = instance_double(StreamMetadataRegistry)
-        repository = StreamMetadataAwareRepository.new(inner, registry: registry)
+      specify "pass streams starting with $ unchanged without checking tombstones" do
         records = [SRecord.new]
         by_type = Stream.new("$by_type_X")
 
@@ -105,9 +93,7 @@ module RubyEventStore
         repository.link_to_stream(["a"], by_type, ExpectedVersion.any)
       end
 
-      specify "pass the global stream unchanged without asking the registry" do
-        registry = instance_double(StreamMetadataRegistry)
-        repository = StreamMetadataAwareRepository.new(inner, registry: registry)
+      specify "pass the global stream unchanged without checking tombstones" do
         records = [SRecord.new]
 
         expect(inner).to receive(:append_to_stream).with(records, global_stream, ExpectedVersion.any)
@@ -115,18 +101,12 @@ module RubyEventStore
         repository.append_to_stream(records, global_stream, ExpectedVersion.any)
       end
 
-      specify "see a tombstone of another process after the registry ttl" do
-        now = 0
+      specify "see a tombstone of another process immediately" do
         other_process = StreamMetadataAwareRepository.new(inner)
-        repository =
-          StreamMetadataAwareRepository.new(inner, registry: StreamMetadataRegistry.new(inner, ttl: 5, clock: -> { now }))
         append(repository, stream, 1, ExpectedVersion.any)
 
         other_process.tombstone_stream(stream, expected_version: ExpectedVersion.any)
 
-        now = 4
-        expect { append(repository, stream, 1, ExpectedVersion.any) }.not_to raise_error
-        now = 9
         expect { append(repository, stream, 1, ExpectedVersion.any) }.to raise_error(StreamTombstoned)
       end
     end
@@ -565,7 +545,6 @@ module RubyEventStore
       end
 
       specify "refuses :auto, Integer and :none appends as soon as another client tombstones" do
-        now = 0
         other_process = StreamMetadataAwareRepository.new(inner)
 
         [
@@ -573,15 +552,10 @@ module RubyEventStore
           [Stream.new("fallback-integer"), ExpectedVersion.new(0), 1],
           [Stream.new("fallback-none"), ExpectedVersion.none, 0],
         ].each do |fallback_stream, expected_version, initial_count|
-          repository =
-            StreamMetadataAwareRepository.new(
-              inner,
-              registry: StreamMetadataRegistry.new(inner, ttl: 5, clock: -> { now }),
-            )
+          repository = StreamMetadataAwareRepository.new(inner)
           append(repository, fallback_stream, initial_count, ExpectedVersion.auto) if initial_count.positive?
           other_process.tombstone_stream(fallback_stream, expected_version: ExpectedVersion.any)
 
-          now = 4
           expect { append(repository, fallback_stream, 1, expected_version) }.to raise_error(StreamTombstoned)
         end
       end
@@ -602,7 +576,8 @@ module RubyEventStore
       %i[
         supports_native_truncation?
         last_stream_version_and_tombstone
-        tombstoned_streams
+        append_to_stream_unless_tombstoned
+        link_to_stream_unless_tombstoned
         append_stream_metadata
         mark_truncated
         unmark_truncated
@@ -640,149 +615,4 @@ module RubyEventStore
     end
   end
 
-  ::RSpec.describe StreamMetadataRegistry do
-    let(:repository) { InMemoryRepository.new }
-    let(:now) { [0] }
-    let(:registry) { StreamMetadataRegistry.new(repository, ttl: 5, clock: -> { now.first }) }
-
-    def tombstone(repository, stream_name)
-      record =
-        SRecord.new(event_type: StreamMetadataEvents::StreamTombstoned.name, data: { "stream" => stream_name })
-      repository.append_stream_metadata(record, Stream.new(stream_name), ExpectedVersion.any)
-    end
-
-    specify "reads tombstones on first lookup" do
-      tombstone(repository, "a")
-      repository.append_stream_metadata(
-        SRecord.new(
-          event_type: StreamMetadataEvents::StreamMetadataChanged.name,
-          data: {
-            "stream" => "b",
-            "max_count" => 1,
-            "max_age" => nil,
-          },
-        ),
-        Stream.new("b"),
-        ExpectedVersion.any,
-      )
-
-      expect(registry.tombstoned?(Stream.new("a"))).to be(true)
-      expect(registry.tombstoned?(Stream.new("b"))).to be(false)
-    end
-
-    specify "rereads only after ttl" do
-      registry.tombstoned?(Stream.new("a"))
-      tombstone(repository, "a")
-
-      now[0] = 4.9
-      expect(registry.tombstoned?(Stream.new("a"))).to be(false)
-      now[0] = 5
-      expect(registry.tombstoned?(Stream.new("a"))).to be(true)
-    end
-
-    specify "rereads when more than ttl passed" do
-      registry.tombstoned?(Stream.new("a"))
-      tombstone(repository, "a")
-
-      now[0] = 7
-      expect(registry.tombstoned?(Stream.new("a"))).to be(true)
-    end
-
-    specify "reads once for concurrent lookups" do
-      reads = 0
-      allow(repository).to receive(:tombstoned_streams).and_wrap_original do |original|
-        reads += 1
-        sleep 0.05
-        original.call
-      end
-
-      Array.new(2) { Thread.new { registry.tombstoned?(Stream.new("a")) } }.each(&:join)
-
-      expect(reads).to eq(1)
-    end
-
-    specify "invalidates only after a read in progress" do
-      events = Queue.new
-      allow(repository).to receive(:tombstoned_streams).and_wrap_original do |original|
-        events << :read_started
-        sleep 0.05
-        events << :read_finished
-        original.call
-      end
-      reader = Thread.new { registry.tombstoned?(Stream.new("a")) }
-      sleep 0.01 until events.size.positive?
-
-      registry.tombstone(Stream.new("a"))
-      events << :tombstoned
-      reader.join
-
-      expect(Array.new(events.size) { events.pop }).to eq(%i[read_started read_finished tombstoned])
-    end
-
-    specify "measures ttl from the last read" do
-      registry.tombstoned?(Stream.new("a"))
-      now[0] = 5
-      registry.tombstoned?(Stream.new("a"))
-      tombstone(repository, "a")
-
-      now[0] = 9
-      expect(registry.tombstoned?(Stream.new("a"))).to be(false)
-      now[0] = 10
-      expect(registry.tombstoned?(Stream.new("a"))).to be(true)
-    end
-
-    specify "rebuilds the set from materialised tombstones" do
-      tombstone(repository, "a")
-      registry.tombstoned?(Stream.new("a"))
-      tombstone(repository, "b")
-      now[0] = 5
-
-      expect(repository).to receive(:tombstoned_streams).and_call_original
-      expect(registry.tombstoned?(Stream.new("b"))).to be(true)
-      expect(registry.tombstoned?(Stream.new("a"))).to be(true)
-    end
-
-    specify "reads every tombstoned stream" do
-      1_001.times { |index| tombstone(repository, "s#{index}") }
-
-      expect(registry.tombstoned?(Stream.new("s0"))).to be(true)
-      expect(registry.tombstoned?(Stream.new("s1000"))).to be(true)
-    end
-
-    specify "learns of a tombstone at once" do
-      registry.tombstoned?(Stream.new("a"))
-      tombstone(repository, "a")
-
-      registry.tombstone(Stream.new("a"))
-
-      expect(registry.tombstoned?(Stream.new("a"))).to be(true)
-    end
-
-    specify "reads again after a failed read" do
-      allow(repository).to receive(:tombstoned_streams).and_raise(RuntimeError)
-      expect { registry.tombstoned?(Stream.new("a")) }.to raise_error(RuntimeError)
-      allow(repository).to receive(:tombstoned_streams).and_call_original
-      tombstone(repository, "a")
-
-      expect(registry.tombstoned?(Stream.new("a"))).to be(true)
-    end
-
-    specify "uses monotonic clock by default" do
-      expect(Process).to receive(:clock_gettime).with(Process::CLOCK_MONOTONIC).and_return(0)
-
-      StreamMetadataRegistry.new(repository).tombstoned?(Stream.new("a"))
-    end
-
-    specify "defaults ttl to 5 seconds" do
-      clock = [0]
-      registry = StreamMetadataRegistry.new(repository, clock: -> { clock.first })
-      registry.tombstoned?(Stream.new("a"))
-      tombstone(repository, "a")
-
-      clock[0] = 4
-      expect(registry.tombstoned?(Stream.new("a"))).to be(false)
-      clock[0] = 5
-      expect(registry.tombstoned?(Stream.new("a"))).to be(true)
-    end
-  end
 end
